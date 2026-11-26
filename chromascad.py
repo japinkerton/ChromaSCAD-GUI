@@ -1,0 +1,496 @@
+#!/usr/bin/env python3
+# Copyright (C) 2026 Matt Owens
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""ChromaSCAD: render multi-color / multi-material OpenSCAD models.
+
+A model opts in by declaring two variables:
+
+    CC_COLOR_COUNT = 3;   // how many colors/materials the model has
+    CC_COLOR = 0;         // which one to render (set by ChromaSCAD via -D)
+
+and emitting only the geometry for color CC_COLOR (1..CC_COLOR_COUNT).
+ChromaSCAD renders each color to its own STL and combines them into one
+multi-part 3MF per customizer parameter set.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import time
+import zipfile
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass
+from pathlib import Path
+from xml.sax.saxutils import escape, quoteattr
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+DEFAULT_CONFIG = {
+    "openscad_path": "",
+    "separate_subfolders": True,
+    "render_combined_colors": True,
+    "jobs": 0,  # 0 = os.cpu_count()
+}
+WINDOWS = os.name == "nt"
+# Hide the console window each OpenSCAD job would otherwise flash on Windows.
+NO_WINDOW = {"creationflags": subprocess.CREATE_NO_WINDOW} if WINDOWS else {}
+DEFAULT_SET = "default"
+PALETTE = [
+    "#E53935", "#1E88E5", "#FDD835", "#43A047", "#8E24AA", "#FB8C00",
+    "#00ACC1", "#F06292", "#6D4C41", "#9E9E9E", "#212121", "#FAFAFA",
+]
+EMPTY_MARKERS = ("top level object is empty", "current top level object is empty")
+# OpenSCAD reports errors such as a failed assert() on lines starting with this, but a
+# top-level failure can still export geometry and exit 0, so the text is what counts.
+ERROR_LINE = re.compile(r"^ERROR:", re.M)
+UNSAFE_FILENAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+WINDOWS_RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
+
+
+class ChromaError(Exception):
+    """A user-facing error; printed without a traceback."""
+
+
+# --------------------------------------------------------------------------- #
+# Configuration & discovery
+# --------------------------------------------------------------------------- #
+
+def load_config() -> dict:
+    cfg = dict(DEFAULT_CONFIG)
+    path = SCRIPT_DIR / "config.json"
+    if path.exists():
+        try:
+            cfg.update(json.loads(path.read_text(encoding="utf-8")))
+        except json.JSONDecodeError as e:
+            raise ChromaError(f"{path}: invalid JSON ({e})")
+    return cfg
+
+
+def find_openscad(cli_path: str | None, cfg_path: str) -> str:
+    for candidate in (cli_path, cfg_path):
+        if candidate:
+            resolved = shutil.which(candidate) or (candidate if Path(candidate).is_file() else None)
+            if resolved:
+                return resolved
+            raise ChromaError(f"OpenSCAD not found at '{candidate}'")
+    for name in ("openscad", "openscad-nightly"):
+        if found := shutil.which(name):
+            return found
+    for candidate in standard_openscad_locations():
+        if candidate.is_file():
+            return str(candidate)
+    raise ChromaError("OpenSCAD not found. Install it, or pass --openscad / set openscad_path in config.json.")
+
+
+def standard_openscad_locations() -> list[Path]:
+    """Where the official installers put OpenSCAD when it isn't on PATH."""
+    if sys.platform == "darwin":
+        return [Path("/Applications/OpenSCAD.app/Contents/MacOS/OpenSCAD"),
+                Path("/Applications/OpenSCAD-Nightly.app/Contents/MacOS/OpenSCAD")]
+    if WINDOWS:
+        roots = [os.environ.get(v) for v in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA")]
+        dirs = [Path(r) / sub for r in roots if r
+                for sub in ("OpenSCAD", "OpenSCAD (Nightly)", "Programs/OpenSCAD")]
+        # openscad.com is the console build: its messages reach a pipe, openscad.exe's may not.
+        return [d / exe for d in dirs for exe in ("openscad.com", "openscad.exe")]
+    return [Path("/usr/bin/openscad"), Path("/usr/local/bin/openscad"), Path("/snap/bin/openscad")]
+
+
+def load_param_sets(scad: Path) -> tuple[Path | None, dict[str, dict]]:
+    """Return (json_path, {set_name: params}). No JSON -> one implicit default set."""
+    json_path = scad.with_suffix(".json")
+    if not json_path.exists():
+        return None, {DEFAULT_SET: {}}
+    try:
+        data = json.loads(json_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as e:
+        raise ChromaError(f"{json_path}: invalid JSON ({e})")
+    sets = data.get("parameterSets") or {}
+    if not sets:
+        raise ChromaError(f"{json_path}: no parameterSets found")
+    return json_path, sets
+
+
+def scad_default_color_count(scad: Path) -> int | str | None:
+    """CC_COLOR_COUNT as written in the .scad: an int for a plain number, the
+    expression text for anything else (ChromaSCAD can't evaluate it), or None
+    when the model doesn't set it."""
+    text = scad.read_text(encoding="utf-8-sig", errors="replace")
+    m = re.search(r"^\s*CC_COLOR_COUNT\s*=\s*([^;]*);", text, re.M)
+    if not m:
+        return None
+    value = m.group(1).strip()
+    return int(value) if value.isascii() and value.isdigit() else value
+
+
+def color_count(params: dict, override: int | None, scad_default: int | str | None, set_name: str) -> int:
+    if override is not None:
+        return override
+    if "CC_COLOR_COUNT" in params:
+        try:
+            return int(params["CC_COLOR_COUNT"])
+        except (TypeError, ValueError):
+            raise ChromaError(f"set '{set_name}': CC_COLOR_COUNT is not an integer: {params['CC_COLOR_COUNT']!r}")
+    if isinstance(scad_default, str):
+        raise ChromaError(
+            f"CC_COLOR_COUNT = {scad_default}; is not a plain number. ChromaSCAD reads the count "
+            f"from the file's text, so it can't work out a calculated value.\n"
+            f"Write the count as a number (for example CC_COLOR_COUNT = 3;), set it in the "
+            f"parameter set, or pass -c N.")
+    if scad_default is not None:
+        return scad_default
+    return 1  # no color convention: the whole model is one color
+
+
+# --------------------------------------------------------------------------- #
+# Job planning & rendering
+# --------------------------------------------------------------------------- #
+
+@dataclass
+class Job:
+    set_name: str
+    color: int
+    stl: Path
+    cmd: list[str]
+
+
+@dataclass
+class SetPlan:
+    name: str
+    colors: int
+    out_dir: Path
+    threemf: Path
+    jobs: list[Job]
+
+
+def safe_names(names: list[str]) -> dict[str, str]:
+    """Map each parameter set name to a unique name that is safe as a file/folder name
+    on every OS: no path separators or characters Windows forbids, no reserved device
+    names, and no two sets that differ only by letter case (macOS/Windows can't tell)."""
+    out: dict[str, str] = {}
+    used: set[str] = set()
+    for name in names:
+        safe = UNSAFE_FILENAME.sub("_", name).strip(" .") or "_"
+        if safe.split(".")[0].lower() in WINDOWS_RESERVED:
+            safe = f"_{safe}"
+        candidate, n = safe, 2
+        while candidate.casefold() in used:
+            candidate, n = f"{safe}-{n}", n + 1
+        used.add(candidate.casefold())
+        out[name] = candidate
+    return out
+
+
+def plan(scad: Path, openscad: str, json_path: Path | None, sets: dict[str, dict],
+         out_root: Path, subfolders: bool, override: int | None) -> list[SetPlan]:
+    scad_default = scad_default_color_count(scad)
+    file_names = safe_names(list(sets))
+    plans = []
+    for name, params in sets.items():
+        n = color_count(params, override, scad_default, name)
+        if n < 1:
+            raise ChromaError(f"set '{name}': color count must be >= 1 (got {n})")
+        safe = file_names[name]  # for paths only; OpenSCAD still gets the real name
+        out_dir = out_root / safe if (subfolders and json_path) else out_root
+        base = f"{scad.stem}_{safe}" if json_path else scad.stem
+        jobs = []
+        for c in range(1, n + 1):
+            stl = out_dir / f"{base}_{c}.stl"
+            cmd = [openscad, "-o", str(stl), "--export-format", "binstl"]
+            if json_path:
+                cmd += ["-p", str(json_path), "-P", name]
+            cmd += ["-D", f"CC_COLOR={c}", str(scad)]
+            jobs.append(Job(name, c, stl, cmd))
+        plans.append(SetPlan(name, n, out_dir, out_dir / f"{base}.3mf", jobs))
+    return plans
+
+
+@dataclass
+class Result:
+    job: Job
+    status: str  # "ok" | "empty" | "failed"
+    seconds: float
+    output: str  # everything OpenSCAD printed, stdout and stderr together
+
+
+def run_job(job: Job) -> Result:
+    job.stl.parent.mkdir(parents=True, exist_ok=True)
+    if job.stl.exists():
+        job.stl.unlink()  # never mistake a stale file for fresh output
+    t0 = time.monotonic()
+    try:
+        # OpenSCAD prints its messages to stderr on macOS and Linux, but Windows' openscad.com
+        # sends them all (ERROR:, WARNING:, and "top level object is empty") to stdout.
+        proc = subprocess.run(job.cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              text=True, errors="replace", **NO_WINDOW)
+    except OSError as e:
+        return Result(job, "failed", time.monotonic() - t0, str(e))
+    dt = time.monotonic() - t0
+    err = proc.stdout or ""
+    if ERROR_LINE.search(err):
+        job.stl.unlink(missing_ok=True)  # an STL from a failed run must not look like output
+        return Result(job, "failed", dt, err)
+    if any(m in err.lower() for m in EMPTY_MARKERS):
+        return Result(job, "empty", dt, err)
+    if proc.returncode != 0 or not job.stl.exists():
+        return Result(job, "failed", dt, err)
+    if job.stl.stat().st_size == 0:
+        return Result(job, "empty", dt, err)
+    return Result(job, "ok", dt, err)
+
+
+# --------------------------------------------------------------------------- #
+# STL reading & 3MF writing
+# --------------------------------------------------------------------------- #
+
+Mesh = tuple[list[tuple[float, float, float]], list[tuple[int, int, int]]]
+
+
+def read_stl(path: Path) -> Mesh:
+    data = path.read_bytes()
+    tris: list[tuple[tuple[float, float, float], ...]] = []
+    if len(data) >= 84 and len(data) == 84 + 50 * struct.unpack_from("<I", data, 80)[0]:
+        n = struct.unpack_from("<I", data, 80)[0]
+        for i in range(n):
+            v = struct.unpack_from("<9f", data, 84 + 50 * i + 12)
+            tris.append((v[0:3], v[3:6], v[6:9]))
+    else:
+        nums = re.findall(rb"vertex\s+(\S+)\s+(\S+)\s+(\S+)", data)
+        if len(nums) % 3:
+            raise ChromaError(f"{path}: malformed ASCII STL")
+        pts = [tuple(float(x) for x in t) for t in nums]
+        tris = [tuple(pts[i:i + 3]) for i in range(0, len(pts), 3)]
+
+    verts: list[tuple[float, float, float]] = []
+    index: dict[tuple[float, float, float], int] = {}
+    faces: list[tuple[int, int, int]] = []
+    for tri in tris:
+        ids = []
+        for p in tri:
+            key = (round(p[0], 5), round(p[1], 5), round(p[2], 5))
+            i = index.get(key)
+            if i is None:
+                i = index[key] = len(verts)
+                verts.append(key)
+            ids.append(i)
+        if len(set(ids)) == 3:  # drop degenerate triangles
+            faces.append((ids[0], ids[1], ids[2]))
+    return verts, faces
+
+
+def write_3mf(path: Path, parts: list[tuple[int, Path]], model_name: str) -> None:
+    """parts: [(color_index, stl_path), ...] -> one object with a component per color."""
+    out = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<model unit="millimeter" xml:lang="en-US" '
+        'xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">',
+        f' <metadata name="Title">{escape(model_name)}</metadata>',
+        ' <metadata name="Application">ChromaSCAD</metadata>',
+        ' <resources>',
+        '  <basematerials id="1">',
+    ]
+    for color, _ in parts:
+        hexcol = PALETTE[(color - 1) % len(PALETTE)]
+        out.append(f'   <base name="color_{color}" displaycolor="{hexcol}FF"/>')
+    out.append('  </basematerials>')
+
+    for pindex, (color, stl) in enumerate(parts):
+        verts, faces = read_stl(stl)
+        out.append(f'  <object id="{pindex + 2}" name="color_{color}" type="model" pid="1" pindex="{pindex}">')
+        out.append('   <mesh><vertices>')
+        out.extend(f'<vertex x="{x:.6g}" y="{y:.6g}" z="{z:.6g}"/>' for x, y, z in verts)
+        out.append('   </vertices><triangles>')
+        out.extend(f'<triangle v1="{a}" v2="{b}" v3="{c}"/>' for a, b, c in faces)
+        out.append('   </triangles></mesh>')
+        out.append('  </object>')
+
+    parent_id = len(parts) + 2
+    out.append(f'  <object id="{parent_id}" name={quoteattr(model_name)} type="model">')
+    out.append('   <components>')
+    out.extend(f'    <component objectid="{i + 2}"/>' for i in range(len(parts)))
+    out.append('   </components>')
+    out.append('  </object>')
+    out.append(' </resources>')
+    out.append(f' <build><item objectid="{parent_id}"/></build>')
+    out.append('</model>')
+
+    content_types = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/>'
+        '</Types>'
+    )
+    rels = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Target="/3D/3dmodel.model" Id="rel0" '
+        'Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>'
+        '</Relationships>'
+    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".3mf.tmp")
+    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, data in (("[Content_Types].xml", content_types), ("_rels/.rels", rels),
+                           ("3D/3dmodel.model", "\n".join(out))):
+            # A fixed timestamp makes the same model always give a byte-identical 3MF.
+            info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = 0o644 << 16
+            z.writestr(info, data)
+    tmp.replace(path)
+
+
+# --------------------------------------------------------------------------- #
+# CLI
+# --------------------------------------------------------------------------- #
+
+def shell_join(cmd: list[str]) -> str:
+    """Quote a command so it can be pasted into this platform's shell: cmd.exe-style
+    double quotes on Windows, and POSIX quoting elsewhere."""
+    if WINDOWS:
+        return subprocess.list2cmdline(cmd)
+    import shlex
+    return shlex.join(cmd)
+
+
+def parse_args(argv: list[str], cfg: dict) -> argparse.Namespace:
+    p = argparse.ArgumentParser(
+        prog="chromascad",
+        description="Render each CC_COLOR of an OpenSCAD model to STL and combine them into a multi-color 3MF.",
+    )
+    p.add_argument("scad", type=Path, help="model .scad file (uses <model>.json parameter sets if present)")
+    p.add_argument("-s", "--set", action="append", dest="sets", metavar="NAME",
+                   help="render only this parameter set (repeatable; default: all)")
+    p.add_argument("-c", "--colors", type=int, metavar="N", help="override color count")
+    p.add_argument("-o", "--out", type=Path, metavar="DIR", help="output directory (default: next to the .scad)")
+    p.add_argument("-j", "--jobs", type=int, metavar="N",
+                   default=cfg.get("jobs") or os.cpu_count() or 1, help="parallel OpenSCAD processes")
+    p.add_argument("--no-3mf", dest="threemf", action="store_false",
+                   default=bool(cfg.get("render_combined_colors", True)), help="skip the combined 3MF")
+    p.add_argument("--3mf", dest="threemf", action="store_true",
+                   help="build the combined 3MF (the default unless config.json turns it off)")
+    p.add_argument("--no-stl", dest="keep_stl", action="store_false", help="delete per-color STLs after building the 3MF")
+    layout = p.add_mutually_exclusive_group()
+    layout.add_argument("--subfolders", dest="subfolders", action="store_true", help="one folder per parameter set")
+    layout.add_argument("--flat", dest="subfolders", action="store_false", help="all outputs in one folder")
+    p.set_defaults(subfolders=bool(cfg.get("separate_subfolders", True)))
+    p.add_argument("--openscad", metavar="PATH", help="OpenSCAD executable")
+    p.add_argument("--list", action="store_true", help="show sets, colors, and planned outputs; render nothing")
+    p.add_argument("--dry-run", action="store_true", help="print OpenSCAD commands; render nothing")
+    p.add_argument("-v", "--verbose", action="store_true", help="show OpenSCAD output for every job")
+    a = p.parse_args(argv)
+    if a.jobs < 1:
+        p.error("--jobs must be >= 1")
+    if a.colors is not None and a.colors < 1:
+        p.error("--colors must be >= 1")
+    if not a.keep_stl and not a.threemf:
+        p.error("--no-stl with --no-3mf would produce nothing")
+    return a
+
+
+def main(argv: list[str] | None = None) -> int:
+    # Never crash printing a path or "…" on a console that can't encode it (e.g. Windows cp1252).
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
+    cfg = load_config()
+    args = parse_args(sys.argv[1:] if argv is None else argv, cfg)
+
+    scad = args.scad.expanduser().resolve()
+    if not scad.is_file():
+        raise ChromaError(f"no such file: {args.scad}")
+    out_root = (args.out.expanduser().resolve() if args.out else scad.parent)
+
+    json_path, sets = load_param_sets(scad)
+    if args.sets:
+        unknown = [s for s in args.sets if s not in sets]
+        if unknown:
+            raise ChromaError(f"unknown parameter set(s): {', '.join(unknown)}\n"
+                              f"available: {', '.join(sets)}")
+        sets = {s: sets[s] for s in args.sets}
+
+    if args.list:
+        openscad = args.openscad or cfg.get("openscad_path") or "openscad"
+    else:
+        openscad = find_openscad(args.openscad, cfg.get("openscad_path", ""))
+    plans = plan(scad, openscad, json_path, sets, out_root, args.subfolders, args.colors)
+    if args.colors is None and scad_default_color_count(scad) is None \
+            and any("CC_COLOR_COUNT" not in p for p in sets.values()):
+        print("note: no CC_COLOR_COUNT in the model; rendering it as a single color")
+
+    if args.list:
+        print(f"Model:  {scad}")
+        print(f"Params: {json_path or '(none — using .scad defaults)'}")
+        for sp in plans:
+            print(f"\n[{sp.name}] {sp.colors} color(s)")
+            if args.keep_stl:
+                for j in sp.jobs:
+                    print(f"  {j.stl}")
+            if args.threemf:
+                print(f"  {sp.threemf}")
+        return 0
+
+    all_jobs = [j for sp in plans for j in sp.jobs]
+    if args.dry_run:
+        for j in all_jobs:
+            print(shell_join(j.cmd))
+        return 0
+
+    print(f"Rendering {len(all_jobs)} job(s) across {len(plans)} set(s) with {args.jobs} worker(s)…")
+    results: dict[tuple[str, int], Result] = {}
+    t0 = time.monotonic()
+    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        futures = [pool.submit(run_job, j) for j in all_jobs]
+        for done, fut in enumerate(as_completed(futures), 1):
+            r = fut.result()
+            results[(r.job.set_name, r.job.color)] = r
+            print(f"[{done}/{len(all_jobs)}] set={r.job.set_name} color={r.job.color} {r.status} ({r.seconds:.1f}s)")
+            if r.output.strip() and (args.verbose or r.status == "failed"):
+                print("    " + r.output.strip().replace("\n", "\n    "))
+            else:  # model warnings matter even when the render worked
+                for line in r.output.splitlines():
+                    if line.startswith("WARNING:"):
+                        print("    " + line)
+
+    failed = [r for r in results.values() if r.status == "failed"]
+    for r in results.values():
+        if r.status == "empty":
+            print(f"warning: set '{r.job.set_name}' color {r.job.color} produced no geometry; skipped")
+
+    if args.threemf:
+        for sp in plans:
+            rs = [results[(sp.name, j.color)] for j in sp.jobs]
+            if any(r.status == "failed" for r in rs):
+                print(f"skipping 3MF for '{sp.name}': some colors failed")
+                continue
+            parts = [(r.job.color, r.job.stl) for r in rs if r.status == "ok"]
+            if not parts:
+                print(f"skipping 3MF for '{sp.name}': no geometry")
+                continue
+            write_3mf(sp.threemf, parts, scad.stem if not json_path else f"{scad.stem} {sp.name}")
+            print(f"wrote {sp.threemf}")
+            if not args.keep_stl:
+                for _, stl in parts:
+                    stl.unlink(missing_ok=True)
+
+    print(f"Done in {time.monotonic() - t0:.1f}s: "
+          f"{sum(r.status == 'ok' for r in results.values())} ok, "
+          f"{sum(r.status == 'empty' for r in results.values())} empty, {len(failed)} failed")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except ChromaError as e:
+        print(f"chromascad: error: {e}", file=sys.stderr)
+        sys.exit(2)
+    except KeyboardInterrupt:
+        sys.exit(130)

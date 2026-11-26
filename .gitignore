@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Render outputs (regenerate with chromascad.py)
+*.stl
+*.3mf
+examples/*/
+
+# Left behind by Bambu Studio's command line when checking 3MFs
+result.json
+
+# OS and editor clutter
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*~
+.vscode/
+.idea/

@@ -1,0 +1,221 @@
+# Copyright (C) 2026 Matt Owens
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Tests for chromascad_gui.py. Skipped when Tk or a display isn't available.
+
+Run from the chromascad folder:  python3 -m unittest discover -s tests -v
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+import unittest
+from pathlib import Path
+
+from helpers import FAILING_COLOR_2, THREE_COLORS, TempDirCase, needs_openscad
+
+try:
+    import tkinter as tk
+    # Don't probe by opening and closing a window: on macOS a later Tk window then crashes.
+    HAVE_TK = sys.platform in ("darwin", "win32") or bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+except ImportError:
+    HAVE_TK = False
+
+if HAVE_TK:
+    import chromascad_gui as g
+
+
+@unittest.skipUnless(HAVE_TK, "Tk or a display is not available")
+class GuiCase(TempDirCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self._saved = (g.STATE_PATH, g.DEFAULT_ROOT)
+        g.STATE_PATH = self.tmp / "state" / "gui_state.json"  # never touch the user's settings
+        g.DEFAULT_ROOT = self.tmp
+        self.root = None
+        self.app = None
+
+    def tearDown(self) -> None:
+        if self.app and self.root:
+            if self.app.running:
+                self.app.cancel()
+                self.wait(lambda: not self.app.running)
+            self.app.quit()
+        g.STATE_PATH, g.DEFAULT_ROOT = self._saved
+        super().tearDown()
+
+    def open(self, model: Path | None) -> "g.App":
+        self.root = tk.Tk()
+        self.root.withdraw()
+        self.app = g.App(self.root, model)
+        self.pump(0.1)
+        return self.app
+
+    def reopen(self, model: Path | None) -> "g.App":
+        self.app.quit()
+        return self.open(model)
+
+    def pump(self, seconds: float) -> None:
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            self.root.update()
+            time.sleep(0.01)
+
+    def wait(self, condition, timeout: float = 120) -> None:
+        end = time.monotonic() + timeout
+        while not condition():
+            if time.monotonic() > end:
+                self.fail("timed out waiting for the GUI")
+            self.root.update()
+            time.sleep(0.01)
+
+    def render(self) -> str:
+        self.app.render()
+        self.wait(lambda: not self.app.running)
+        return self.app.status_label.cget("text")
+
+
+class HelperTests(GuiCase):
+    def test_pretty_shortens_home(self):
+        self.assertEqual(g.pretty(Path.home() / "a" / "b"), str(Path("~") / "a" / "b"))
+        self.assertEqual(g.pretty(g.ICLOUD / "x"), str(Path("iCloud Drive") / "x"))
+
+    def test_output_folders_use_the_same_safe_names_as_the_cli(self):
+        scad = self.model(THREE_COLORS, sets={"../odd": {}, "plain": {}})
+        self.assertEqual(g.output_set_folders([scad]), {"_odd", "plain"})
+
+    def test_set_count_label(self):
+        self.assertEqual(g.set_count_label(self.model(THREE_COLORS, name="a.scad")), "—")
+        self.assertEqual(g.set_count_label(self.model(THREE_COLORS, name="b.scad", sets={"x": {}, "y": {}})), "2")
+
+
+class ArgsTests(GuiCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.scad = self.model(THREE_COLORS, sets={"a": {}, "b": {}, "c": {}})
+        self.open(self.scad)
+
+    def args(self) -> list[str]:
+        return self.app.build_args()[3:]  # drop python, -u, and the CLI path
+
+    def test_all_sets_selected_renders_everything(self):
+        self.assertEqual(self.args(), [str(self.scad), "--3mf", "--subfolders"])
+
+    def test_subset_of_sets(self):
+        self.app.set_vars["b"].set(False)
+        self.assertEqual(self.args()[1:5], ["-s", "a", "-s", "c"])
+
+    def test_no_sets_selected_is_refused(self):
+        self.app.check_all(False)
+        self.assertIsNone(self.app.build_args())
+        self.assertIn("at least one", self.app.status_label.cget("text"))
+
+    def test_options_map_to_flags(self):
+        self.app.out_var.set(str(self.tmp / "out"))
+        self.app.jobs_var.set("3")
+        self.app.keep_stl_var.set(False)
+        self.app.subfolders_var.set(False)
+        self.app.verbose_var.set(True)
+        self.assertEqual(self.args()[1:], ["-o", str(self.tmp / "out"), "-j", "3", "--3mf", "--no-stl", "--flat", "-v"])
+
+    def test_turning_off_the_3mf_forces_stls_on(self):
+        self.app.keep_stl_var.set(False)
+        self.app.threemf_var.set(False)
+        self.app.sync_stl_option()
+        self.assertTrue(self.app.keep_stl_var.get())
+        self.assertIn("--no-3mf", self.args())
+        self.assertNotIn("--no-stl", self.args())
+
+    def test_bad_jobs_value_is_refused(self):
+        self.app.jobs_var.set("lots")
+        self.assertIsNone(self.app.build_args())
+
+
+class BrowserTests(GuiCase):
+    def test_tree_shows_models_and_hides_their_output_folders(self):
+        scad = self.model(THREE_COLORS, sets={"big": {}}, folder=self.tmp / "proj")
+        (self.tmp / "proj" / "big").mkdir()
+        (self.tmp / "proj" / "notes").mkdir()
+        self.open(scad)
+        proj = str(self.tmp / "proj")
+        self.assertEqual(self.app.tree.selection(), (str(scad),))
+        children = [Path(c).name for c in self.app.tree.get_children(proj)]
+        self.assertEqual(children, ["notes", "model.scad"])
+
+    def test_edits_to_the_json_are_picked_up(self):
+        scad = self.model(THREE_COLORS, sets={"a": {}})
+        self.open(scad)
+        self.app.set_vars["a"].set(False)
+        time.sleep(0.05)  # make sure the file's modification time changes
+        scad.with_suffix(".json").write_text(json.dumps(
+            {"fileFormatVersion": "1", "parameterSets": {"a": {}, "new": {}}}), encoding="utf-8")
+        self.app.poll_files()
+        self.assertEqual(list(self.app.set_vars), ["a", "new"])
+        self.assertFalse(self.app.set_vars["a"].get())  # earlier choice kept
+        self.assertTrue(self.app.set_vars["new"].get())
+
+    def test_polling_never_runs_two_timers(self):
+        self.open(self.model(THREE_COLORS))
+        self.app.poll_files()
+        self.app.poll_files()
+        pending = [self.root.tk.call("after", "info", i) for i in self.root.tk.splitlist(self.root.tk.call("after", "info"))]
+        self.assertEqual(sum("poll_files" in str(script) for script in pending), 1)
+
+    def test_shortcuts_work_with_caps_lock(self):
+        self.open(self.model(THREE_COLORS))
+        for key in ("r", "R", "o", "O"):
+            self.assertTrue(self.root.bind_all(f"<{g.MOD}-{key}>"), key)
+
+
+@needs_openscad
+class RenderTests(GuiCase):
+    def test_render_repeatedly(self):
+        scad = self.model(THREE_COLORS, sets={"a": {}, "b": {"SIZE": "5"}})
+        self.open(scad)
+        for _ in range(3):
+            self.assertIn("6 ok, 0 empty, 0 failed", self.render())
+        self.assertTrue((self.tmp / "b" / "model_b.3mf").is_file())
+        self.assertIn(f"wrote {Path('b', 'model_b.3mf')}", self.app.log_text.get("1.0", "end"))  # b\ on Windows
+
+    def test_failure_is_reported(self):
+        self.open(self.model(FAILING_COLOR_2))
+        status = self.render()
+        self.assertTrue(status.startswith("✗"), status)
+        self.assertIn("deliberate failure", self.app.log_text.get("1.0", "end"))
+
+    def test_cancel(self):
+        source = "CC_COLOR_COUNT = 1;\nCC_COLOR = 0;\nminkowski() { cube(10); sphere(2, $fn = 400); }\n"
+        self.open(self.model(source))
+        self.app.render()
+        self.pump(0.3)
+        self.app.cancel()
+        self.wait(lambda: not self.app.running, timeout=20)
+        self.assertIn("Cancelled", self.app.status_label.cget("text"))
+
+
+class ViewTests(GuiCase):
+    def test_compact_view_round_trip_and_restore(self):
+        scad = self.model(THREE_COLORS)
+        self.open(scad)
+        self.root.deiconify()
+        self.pump(0.2)
+        self.app.toggle_compact()
+        self.pump(0.2)
+        self.assertTrue(self.app.compact)
+        self.assertFalse(self.app.cancel_btn.winfo_ismapped())
+        self.assertTrue(self.app.render_btn.winfo_ismapped())
+        self.assertEqual(self.app.view_btn.cget("text"), "Full view")
+        self.reopen(scad)
+        self.assertTrue(self.app.compact)  # remembered
+        self.app.toggle_compact()
+        self.assertFalse(self.app.compact)
+        self.assertEqual(self.app.view_btn.cget("text"), "Compact view")
+        state = json.loads(g.STATE_PATH.read_text(encoding="utf-8"))
+        self.assertTrue(state["compact"])
+        self.assertNotIn("1x1", state.get("geometry", ""))
+
+
+if __name__ == "__main__":
+    unittest.main()

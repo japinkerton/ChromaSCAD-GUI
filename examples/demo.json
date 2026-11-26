@@ -1,0 +1,17 @@
+{
+    "fileFormatVersion": "1",
+    "parameterSets": {
+        "small": {
+            "CC_COLOR_COUNT": "3",
+            "BADGE_SIZE": "30",
+            "BASE_THICK": "2",
+            "LABEL_TEXT": "S"
+        },
+        "large": {
+            "CC_COLOR_COUNT": "3",
+            "BADGE_SIZE": "60",
+            "BASE_THICK": "4",
+            "LABEL_TEXT": "LG"
+        }
+    }
+}

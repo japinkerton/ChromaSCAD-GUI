@@ -1,0 +1,827 @@
+#!/usr/bin/env python3
+# Copyright (C) 2026 Matt Owens
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""ChromaSCAD GUI: browse to an OpenSCAD model and re-render it with one click.
+
+A thin front end over chromascad.py. Renders run the CLI as a subprocess, so the
+files, messages, and exit codes are exactly what the command line produces. The
+CLI module is imported only to read parameter sets and color counts for display.
+
+    python3 chromascad_gui.py [model.scad]        (macOS)
+    python chromascad_gui.py [model.scad]         (Windows)
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import queue
+import re
+import signal
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+try:
+    import tkinter as tk
+    from tkinter import filedialog, font, messagebox, ttk
+except ImportError:
+    sys.exit("The ChromaSCAD GUI needs Tk for Python. On Linux install python3-tk "
+             "(Debian/Ubuntu) or python3-tkinter (Fedora); the command line tool works without it.")
+
+import chromascad as cs
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+CLI = SCRIPT_DIR / "chromascad.py"
+DEFAULT_ROOT = Path.home()  # first-run browse folder; File ▸ Browse Folder… changes it
+MAC = sys.platform == "darwin"
+WINDOWS = os.name == "nt"
+
+
+def state_dir() -> Path:
+    """Per-user settings folder in each platform's usual place."""
+    if MAC:
+        return Path.home() / "Library" / "Application Support" / "ChromaSCAD"
+    if WINDOWS:
+        return Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming") / "ChromaSCAD"
+    return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "chromascad"
+
+
+STATE_PATH = state_dir() / "gui_state.json"
+MAX_RECENT = 10
+POLL_FILES_MS = 1500  # how often to check the open model / JSON for edits
+MOD = "Command" if MAC else "Control"
+MOD_LABEL = "⌘" if MAC else "Ctrl+"
+
+OK, WARN, ERR, DIM = "#43a047", "#fb8c00", "#e53935", "#8a8a8a"
+PROGRESS_RE = re.compile(r"^\[(\d+)/(\d+)\] .* (ok|empty|failed) \(")
+TOTAL_RE = re.compile(r"^Rendering (\d+) job")
+DUMMY = "dummy:"
+
+
+# --------------------------------------------------------------------------- #
+# Processes
+# --------------------------------------------------------------------------- #
+
+# Start the CLI in its own process group so Cancel can stop it and every OpenSCAD it
+# launched. On Windows also hide its console window.
+if WINDOWS:
+    PROCESS_GROUP = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW}
+else:
+    PROCESS_GROUP = {"start_new_session": True}
+
+
+def kill_tree(proc: subprocess.Popen) -> None:
+    """Stop the CLI and every OpenSCAD job it started."""
+    try:
+        if WINDOWS:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                           capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+        else:
+            os.killpg(proc.pid, signal.SIGTERM)
+    except (OSError, ProcessLookupError):
+        pass  # already finished
+
+
+# --------------------------------------------------------------------------- #
+# Persistent state
+# --------------------------------------------------------------------------- #
+
+def load_state() -> dict:
+    try:
+        return json.loads(STATE_PATH.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def save_state(state: dict) -> None:
+    try:
+        STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        STATE_PATH.write_text(json.dumps(state, indent=2), encoding="utf-8")
+    except OSError:
+        pass  # losing GUI preferences is not worth interrupting the user
+
+
+ICLOUD = (Path.home() / "iCloudDrive") if WINDOWS else (Path.home() / "Library" / "Mobile Documents" / "com~apple~CloudDocs")
+
+
+def pretty(path: Path | str) -> str:
+    """Shorten a path for display: iCloud Drive/… or ~/… instead of the full prefix."""
+    p = Path(path)
+    for base, label in ((ICLOUD, "iCloud Drive"), (Path.home(), "~")):
+        try:
+            return str(Path(label) / p.relative_to(base))
+        except ValueError:
+            pass
+    return str(p)
+
+
+def output_set_folders(scads: list[Path]) -> set[str]:
+    """Names of parameter sets for these models; folders with these names hold ChromaSCAD output."""
+    names: set[str] = set()
+    for scad in scads:
+        try:
+            data = json.loads(scad.with_suffix(".json").read_text(encoding="utf-8"))
+            names.update(cs.safe_names(list(data.get("parameterSets") or {})).values())
+        except (OSError, json.JSONDecodeError, AttributeError):
+            pass
+    return names
+
+
+def set_count_label(scad: Path) -> str:
+    """Tree column text: number of parameter sets in the model's JSON, if any."""
+    js = scad.with_suffix(".json")
+    if not js.exists():
+        return "—"
+    try:
+        return str(len(json.loads(js.read_text(encoding="utf-8")).get("parameterSets") or {}))
+    except (OSError, json.JSONDecodeError):
+        return "?"
+
+
+def file_mtimes(scad: Path) -> tuple:
+    out = []
+    for p in (scad, scad.with_suffix(".json")):
+        try:
+            out.append(p.stat().st_mtime)
+        except OSError:
+            out.append(None)
+    return tuple(out)
+
+
+# --------------------------------------------------------------------------- #
+# Application
+# --------------------------------------------------------------------------- #
+
+class App:
+    def __init__(self, root: tk.Tk, initial: Path | None):
+        self.root = root
+        self.state = load_state()
+        try:
+            self.cfg = cs.load_config()
+            cfg_error = None
+        except cs.ChromaError as e:
+            self.cfg, cfg_error = dict(cs.DEFAULT_CONFIG), str(e)
+
+        self.model: Path | None = None
+        self.has_json = False
+        self.set_vars: dict[str, tk.BooleanVar] = {}
+        self.mtimes: tuple | None = None
+        self.proc: subprocess.Popen | None = None
+        self.lines: queue.Queue = queue.Queue()
+        self.cancelled = False
+        self.started = 0.0
+        self.render_no = 0
+        self.compact = False
+
+        opts = self.state.get("options", {})
+        self.threemf_var = tk.BooleanVar(value=opts.get("threemf", bool(self.cfg.get("render_combined_colors", True))))
+        self.keep_stl_var = tk.BooleanVar(value=opts.get("keep_stl", True))
+        self.subfolders_var = tk.BooleanVar(value=opts.get("subfolders", bool(self.cfg.get("separate_subfolders", True))))
+        self.verbose_var = tk.BooleanVar(value=opts.get("verbose", False))
+        self.jobs_var = tk.StringVar(value=str(opts.get("jobs", self.cfg.get("jobs") or 0)))
+        self.out_var = tk.StringVar(value=opts.get("out", ""))
+
+        browse_root = Path(self.state.get("root") or DEFAULT_ROOT)
+        self.browse_root = browse_root if browse_root.is_dir() else DEFAULT_ROOT
+
+        self.build_ui()
+        self.build_menu()
+        self.populate_root()
+        self.sync_stl_option()
+
+        if geo := self.state.get("geometry"):
+            self.root.geometry(geo)
+        # Long labels must not move the divider; place it once the window is drawn.
+        self.root.after_idle(self.place_sash)
+        if self.state.get("compact"):
+            self.set_compact(True, startup=True)
+        self.root.protocol("WM_DELETE_WINDOW", self.quit)
+
+        start = initial or (Path(self.state["last"]) if self.state.get("last") else None)
+        if start and start.is_file():
+            self.open_model(start)
+        if cfg_error:
+            self.log(f"config.json: {cfg_error} (using built-in defaults)\n", "warn")
+        self.poll_id = self.root.after(POLL_FILES_MS, self.poll_files)
+
+    # ----------------------------------------------------------------- UI --
+
+    def build_ui(self) -> None:
+        self.root.title("ChromaSCAD")
+        if not MAC and not WINDOWS and "clam" in ttk.Style().theme_names():
+            ttk.Style().theme_use("clam")  # Tk's Linux default theme looks dated
+            # clam fills the progress bar in nearly the trough's grey; make it visible.
+            ttk.Style().configure("Horizontal.TProgressbar", background="#1e88e5")
+        self.root.minsize(860, 560)
+        self.root.geometry("1100x720")
+
+        title_font = font.nametofont("TkDefaultFont").copy()
+        size = title_font.cget("size")  # negative = pixels, positive = points
+        title_font.configure(size=size + 6 if size > 0 else size - 8, weight="bold")
+        bold_font = font.nametofont("TkDefaultFont").copy()
+        bold_font.configure(weight="bold")
+
+        panes = ttk.PanedWindow(self.root, orient="horizontal")
+        panes.pack(fill="both", expand=True)
+        self.panes = panes
+
+        # Left: file browser
+        left = ttk.Frame(panes, padding=(8, 8, 4, 8))
+        bar = ttk.Frame(left)
+        bar.pack(fill="x")
+        self.root_var = tk.StringVar()
+        ttk.Label(bar, textvariable=self.root_var, anchor="w", width=1).pack(side="left", fill="x", expand=True)
+        ttk.Button(bar, text="↻", width=2, command=self.populate_root).pack(side="right")
+        ttk.Button(bar, text="Folder…", command=self.choose_root).pack(side="right", padx=(0, 4))
+
+        tf = ttk.Frame(left)
+        tf.pack(fill="both", expand=True, pady=(6, 0))
+        self.tree = ttk.Treeview(tf, columns=("sets",), selectmode="browse")
+        self.tree.heading("#0", text="Name", anchor="w")
+        self.tree.heading("sets", text="Sets")
+        self.tree.column("#0", width=280)
+        self.tree.column("sets", width=48, anchor="center", stretch=False)
+        self.tree.tag_configure("scad", font=bold_font)
+        tsb = ttk.Scrollbar(tf, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=tsb.set)
+        self.tree.pack(side="left", fill="both", expand=True)
+        tsb.pack(side="right", fill="y")
+        self.tree.bind("<<TreeviewOpen>>", self.on_tree_open)
+        self.tree.bind("<<TreeviewSelect>>", self.on_tree_select)
+        panes.add(left, weight=1)
+        self.left_pane = left
+
+        # Right: model, options, render, log
+        right = ttk.Frame(panes, padding=(8, 8, 8, 8))
+        self.title_var = tk.StringVar(value="No model open")
+        self.path_var = tk.StringVar(value="Pick a .scad file on the left, or File ▸ Open…")
+        ttk.Label(right, textvariable=self.title_var, font=title_font).pack(anchor="w")
+        ttk.Label(right, textvariable=self.path_var, foreground=DIM, width=1).pack(anchor="w", fill="x")
+
+        sets_box = ttk.LabelFrame(right, text="Parameter sets", padding=(8, 4))
+        sets_box.pack(fill="x", pady=(8, 0))
+        sbar = ttk.Frame(sets_box)
+        sbar.pack(fill="x")
+        self.params_var = tk.StringVar()
+        ttk.Label(sbar, textvariable=self.params_var, foreground=DIM).pack(side="left")
+        self.none_btn = ttk.Button(sbar, text="None", width=5, command=lambda: self.check_all(False))
+        self.all_btn = ttk.Button(sbar, text="All", width=5, command=lambda: self.check_all(True))
+        self.none_btn.pack(side="right")
+        self.all_btn.pack(side="right", padx=(0, 4))
+        self.sets_frame = ttk.Frame(sets_box)
+        self.sets_frame.pack(fill="x", pady=(4, 0))
+
+        opts = ttk.LabelFrame(right, text="Options", padding=(8, 4))
+        opts.pack(fill="x", pady=(8, 0))
+        orow = ttk.Frame(opts)
+        orow.pack(fill="x")
+        ttk.Label(orow, text="Output:").pack(side="left")
+        self.out_label = ttk.Label(orow, anchor="w", width=1)
+        self.out_label.pack(side="left", fill="x", expand=True, padx=(6, 6))
+        ttk.Button(orow, text="Next to model", command=lambda: self.set_out("")).pack(side="right")
+        ttk.Button(orow, text="Choose…", command=self.choose_out).pack(side="right", padx=(0, 4))
+        self.out_var.trace_add("write", lambda *_: self.update_out_label())
+        self.update_out_label()
+
+        crow = ttk.Frame(opts)
+        crow.pack(fill="x", pady=(6, 0))
+        ttk.Checkbutton(crow, text="Combined 3MF", variable=self.threemf_var,
+                        command=self.sync_stl_option).pack(side="left")
+        self.keep_stl_chk = ttk.Checkbutton(crow, text="Keep STLs", variable=self.keep_stl_var)
+        self.keep_stl_chk.pack(side="left", padx=(12, 0))
+        ttk.Checkbutton(crow, text="Per-set subfolders", variable=self.subfolders_var).pack(side="left", padx=(12, 0))
+        ttk.Checkbutton(crow, text="Verbose", variable=self.verbose_var).pack(side="left", padx=(12, 0))
+        ttk.Label(crow, text="(0 = all cores)", foreground=DIM).pack(side="right")
+        ttk.Spinbox(crow, from_=0, to=256, width=4, textvariable=self.jobs_var).pack(side="right", padx=(4, 4))
+        ttk.Label(crow, text="Jobs:").pack(side="right")
+
+        act = ttk.Frame(right)
+        act.pack(fill="x", pady=(10, 0))
+        self.render_btn = ttk.Button(act, text=f"▶  Render   {MOD_LABEL}R", command=self.render, state="disabled")
+        self.render_btn.pack(side="left", ipadx=12, ipady=4)
+        self.cancel_btn = ttk.Button(act, text="Cancel", command=self.cancel, state="disabled")
+        self.cancel_btn.pack(side="left", padx=(6, 0))
+        self.reveal_btn = ttk.Button(act, text="Show outputs", command=self.reveal, state="disabled")
+        self.reveal_btn.pack(side="right")
+        self.view_btn = ttk.Button(act, text="Compact view", command=self.toggle_compact)
+        self.view_btn.pack(side="right", padx=(0, 6))
+
+        prow = ttk.Frame(right)
+        prow.pack(fill="x", pady=(8, 0))
+        self.progress = ttk.Progressbar(prow, mode="determinate", maximum=1)
+        self.progress.pack(fill="x")
+        self.status_label = ttk.Label(right, text="", anchor="w")
+        self.status_label.pack(fill="x", pady=(4, 0))
+
+        lf = ttk.Frame(right)
+        lf.pack(fill="both", expand=True, pady=(6, 0))
+        self.log_text = tk.Text(lf, wrap="none", font="TkFixedFont", height=12,
+                                state="disabled", borderwidth=1, relief="solid")
+        lsb = ttk.Scrollbar(lf, orient="vertical", command=self.log_text.yview)
+        self.log_text.configure(yscrollcommand=lsb.set)
+        self.log_text.pack(side="left", fill="both", expand=True)
+        lsb.pack(side="right", fill="y")
+        for tag, colour in (("ok", OK), ("warn", WARN), ("err", ERR), ("dim", DIM)):
+            self.log_text.tag_configure(tag, foreground=colour)
+        self.log_text.tag_configure("bold", font=bold_font)
+        panes.add(right, weight=3)
+
+        # Widgets hidden in compact view; everything else in these frames stays.
+        full_only = {sets_box, opts, prow, self.status_label, self.cancel_btn, self.reveal_btn}
+        self.layouts = [[(w, w.pack_info(), w in full_only) for w in frame.pack_slaves()]
+                        for frame in (right, act)]
+
+        # Bind both cases: with Caps Lock on, Tk reports the upper-case key.
+        for key in ("r", "R"):
+            self.root.bind_all(f"<{MOD}-{key}>", lambda e: self.render())
+        for key in ("o", "O"):
+            self.root.bind_all(f"<{MOD}-{key}>", lambda e: self.open_dialog())
+        self.root.bind_all(f"<{MOD}-period>", lambda e: self.cancel())
+        self.root.bind_all("<Escape>", lambda e: self.cancel())
+        self.root.bind_all(f"<{MOD}-backslash>", lambda e: self.toggle_compact())
+
+    def build_menu(self) -> None:
+        menubar = tk.Menu(self.root)
+        filem = tk.Menu(menubar, tearoff=False)
+        filem.add_command(label="Open…", accelerator=f"{MOD_LABEL}O", command=self.open_dialog)
+        self.recent_menu = tk.Menu(filem, tearoff=False)
+        filem.add_cascade(label="Open Recent", menu=self.recent_menu)
+        filem.add_separator()
+        filem.add_command(label="Browse Folder…", command=self.choose_root)
+        filem.add_command(label="Show Outputs in Finder", command=self.reveal)
+        menubar.add_cascade(label="File", menu=filem)
+        renderm = tk.Menu(menubar, tearoff=False)
+        renderm.add_command(label="Render", accelerator=f"{MOD_LABEL}R", command=self.render)
+        renderm.add_command(label="Cancel", accelerator=f"{MOD_LABEL}.", command=self.cancel)
+        menubar.add_cascade(label="Render", menu=renderm)
+        viewm = tk.Menu(menubar, tearoff=False)
+        self.compact_var = tk.BooleanVar(value=False)
+        viewm.add_checkbutton(label="Compact View", accelerator=f"{MOD_LABEL}\\", variable=self.compact_var,
+                              command=lambda: self.set_compact(self.compact_var.get()))
+        menubar.add_cascade(label="View", menu=viewm)
+        self.root.config(menu=menubar)
+        self.update_recent_menu()
+
+    def update_recent_menu(self) -> None:
+        self.recent_menu.delete(0, "end")
+        recent = [p for p in self.state.get("recent", []) if Path(p).is_file()]
+        if not recent:
+            self.recent_menu.add_command(label="(none)", state="disabled")
+        for p in recent:
+            self.recent_menu.add_command(label=f"{Path(p).name}  —  {Path(p).parent.name}",
+                                         command=lambda p=p: self.open_model(Path(p)))
+
+    # ------------------------------------------------------------ browser --
+
+    def populate_root(self) -> None:
+        self.root_var.set(pretty(self.browse_root))
+        self.tree.delete(*self.tree.get_children(""))
+        self.populate("", self.browse_root)
+        if self.model:
+            self.select_in_tree(self.model)
+
+    def populate(self, iid: str, folder: Path) -> None:
+        self.tree.delete(*self.tree.get_children(iid))
+        try:
+            entries = sorted(folder.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower()))
+        except OSError as e:
+            self.tree.insert(iid, "end", iid=DUMMY + "err:" + str(folder), text=f"(can't read: {e.strerror})")
+            return
+        hidden = output_set_folders([p for p in entries if p.suffix.lower() == ".scad"])
+        for p in entries:
+            if p.name.startswith(".") or (p.name in hidden and p.is_dir()):
+                continue
+            if p.is_dir():
+                node = self.tree.insert(iid, "end", iid=str(p), text=p.name, values=("",))
+                self.tree.insert(node, "end", iid=DUMMY + str(p), text="…")
+            elif p.suffix.lower() == ".scad":
+                self.tree.insert(iid, "end", iid=str(p), text=p.name,
+                                 values=(set_count_label(p),), tags=("scad",))
+
+    def ensure_populated(self, iid: str) -> None:
+        kids = self.tree.get_children(iid)
+        if len(kids) == 1 and kids[0].startswith(DUMMY):
+            self.populate(iid, Path(iid))
+
+    def on_tree_open(self, _event) -> None:
+        self.ensure_populated(self.tree.focus())
+
+    def on_tree_select(self, _event) -> None:
+        sel = self.tree.selection()
+        if sel and sel[0].lower().endswith(".scad") and not sel[0].startswith(DUMMY):
+            path = Path(sel[0])
+            if path != self.model:
+                self.open_model(path)
+
+    def select_in_tree(self, path: Path) -> None:
+        try:
+            rel = path.relative_to(self.browse_root)
+        except ValueError:
+            self.tree.selection_set(())
+            return
+        node = self.browse_root
+        for part in rel.parts[:-1]:
+            node = node / part
+            if not self.tree.exists(str(node)):
+                return
+            self.ensure_populated(str(node))
+            self.tree.item(str(node), open=True)
+        if self.tree.exists(str(path)):
+            self.tree.selection_set(str(path))
+            self.tree.see(str(path))
+
+    def choose_root(self) -> None:
+        d = filedialog.askdirectory(initialdir=self.browse_root, title="Folder to browse")
+        if d:
+            self.browse_root = Path(d)
+            self.state["root"] = d
+            save_state(self.state)
+            self.populate_root()
+
+    # -------------------------------------------------------------- model --
+
+    def open_dialog(self) -> None:
+        start = self.model.parent if self.model else self.browse_root
+        f = filedialog.askopenfilename(initialdir=start, title="Open OpenSCAD model",
+                                       filetypes=[("OpenSCAD", "*.scad"), ("All files", "*")])
+        if f:
+            self.open_model(Path(f))
+
+    def open_model(self, path: Path) -> None:
+        if self.running:
+            self.set_status("Finish or cancel the current render before switching models.", WARN)
+            if self.model:
+                self.select_in_tree(self.model)
+            return
+        path = path.expanduser().resolve()
+        if path != self.model:
+            self.set_vars = {}
+        self.model = path
+        recent = [str(path)] + [p for p in self.state.get("recent", []) if p != str(path)]
+        self.state["recent"] = recent[:MAX_RECENT]
+        self.state["last"] = str(path)
+        save_state(self.state)
+        self.update_recent_menu()
+
+        self.title_var.set(path.stem)
+        self.path_var.set(pretty(path.parent))
+        self.reload_model()
+        self.select_in_tree(path)
+        self.clear_log()
+        self.progress.configure(value=0, maximum=1)
+        self.set_status(f"Ready. Press Render ({MOD_LABEL}R).", None)
+        self.render_btn.configure(state="normal")
+        self.reveal_btn.configure(state="normal")
+
+    def reload_model(self) -> None:
+        """Re-read parameter sets and color counts, keeping checkbox choices by name."""
+        for w in self.sets_frame.winfo_children():
+            w.destroy()
+        self.mtimes = file_mtimes(self.model)
+        try:
+            json_path, sets = cs.load_param_sets(self.model)
+            scad_default = cs.scad_default_color_count(self.model)
+        except (cs.ChromaError, OSError) as e:
+            self.has_json = False
+            self.params_var.set("")
+            ttk.Label(self.sets_frame, text=str(e), foreground=ERR, wraplength=600).pack(anchor="w")
+            return
+
+        self.has_json = json_path is not None
+        self.params_var.set(json_path.name if json_path else "No JSON. Renders the .scad defaults.")
+        for b in (self.all_btn, self.none_btn):
+            b.configure(state="normal" if self.has_json and len(sets) > 1 else "disabled")
+
+        old = {k: v.get() for k, v in self.set_vars.items()}
+        self.set_vars = {}
+        cols = 3
+        for i, (name, params) in enumerate(sets.items()):
+            try:
+                n = cs.color_count(params, None, scad_default, name)
+                desc, colour = f"{n} color{'s' if n != 1 else ''}", None
+                if scad_default is None and "CC_COLOR_COUNT" not in params:
+                    desc = "1 color (no CC_COLOR_COUNT)"
+            except cs.ChromaError:
+                desc, colour = "CC_COLOR_COUNT must be a number", ERR
+            var = tk.BooleanVar(value=old.get(name, True))
+            self.set_vars[name] = var
+            cell = ttk.Frame(self.sets_frame)
+            cell.grid(row=i // cols, column=i % cols, sticky="w", padx=(0, 18), pady=1)
+            chk = ttk.Checkbutton(cell, text=name, variable=var)
+            chk.pack(side="left")
+            if not self.has_json:
+                chk.configure(state="disabled")
+            lbl = ttk.Label(cell, text=desc, foreground=colour or DIM)
+            lbl.pack(side="left", padx=(4, 0))
+
+    def check_all(self, value: bool) -> None:
+        for v in self.set_vars.values():
+            v.set(value)
+
+    def poll_files(self) -> None:
+        """Pick up edits to the open .scad / .json (new sets, changed color counts)."""
+        self.root.after_cancel(self.poll_id)  # a direct call must not start a second timer
+        if self.model and not self.running and file_mtimes(self.model) != self.mtimes:
+            self.reload_model()
+            if self.tree.exists(str(self.model)):
+                self.tree.set(str(self.model), "sets", set_count_label(self.model))
+        self.poll_id = self.root.after(POLL_FILES_MS, self.poll_files)
+
+    # ------------------------------------------------------------ options --
+
+    def sync_stl_option(self) -> None:
+        # --no-stl without a 3MF would produce nothing, so STLs are forced on.
+        if self.threemf_var.get():
+            self.keep_stl_chk.configure(state="normal")
+        else:
+            self.keep_stl_var.set(True)
+            self.keep_stl_chk.configure(state="disabled")
+
+    def set_out(self, value: str) -> None:
+        self.out_var.set(value)
+
+    def choose_out(self) -> None:
+        start = self.out_var.get() or (self.model.parent if self.model else self.browse_root)
+        d = filedialog.askdirectory(initialdir=start, title="Output folder")
+        if d:
+            self.out_var.set(d)
+
+    def update_out_label(self) -> None:
+        out = self.out_var.get()
+        self.out_label.configure(text=pretty(out) if out else "next to the model", foreground="" if out else DIM)
+
+    def out_root(self) -> Path | None:
+        if self.out_var.get():
+            return Path(self.out_var.get())
+        return self.model.parent if self.model else None
+
+    # ------------------------------------------------------------- render --
+
+    @property
+    def running(self) -> bool:
+        return self.proc is not None
+
+    def build_args(self) -> list[str] | None:
+        args = [sys.executable, "-u", str(CLI), str(self.model)]
+        if self.has_json:
+            chosen = [n for n, v in self.set_vars.items() if v.get()]
+            if not chosen:
+                self.set_status("Select at least one parameter set.", WARN)
+                return None
+            if len(chosen) < len(self.set_vars):
+                for n in chosen:
+                    args += ["-s", n]
+        if self.out_var.get():
+            args += ["-o", self.out_var.get()]
+        try:
+            jobs = int(self.jobs_var.get() or 0)
+        except ValueError:
+            self.set_status("Jobs must be a whole number (0 = all cores).", WARN)
+            return None
+        if jobs > 0:
+            args += ["-j", str(jobs)]
+        # Always explicit, so config.json can't silently override what the window shows.
+        args.append("--3mf" if self.threemf_var.get() else "--no-3mf")
+        if self.threemf_var.get() and not self.keep_stl_var.get():
+            args.append("--no-stl")
+        args.append("--subfolders" if self.subfolders_var.get() else "--flat")
+        if self.verbose_var.get():
+            args.append("-v")
+        return args
+
+    def render(self) -> None:
+        if self.running or not self.model:
+            return
+        if not self.model.is_file():
+            self.set_status(f"Model no longer exists: {self.model}", ERR)
+            return
+        self.reload_model()  # always render what's on disk now
+        args = self.build_args()
+        if args is None:
+            return
+
+        self.render_no += 1
+        self.clear_log()
+        self.log(f"Render #{self.render_no}  ·  {time.strftime('%H:%M:%S')}\n", "bold")
+        shown = [Path(sys.executable).name] + args[2:]
+        self.log("$ " + cs.shell_join(shown) + "\n\n", "dim")
+        try:
+            self.proc = subprocess.Popen(
+                args, cwd=self.model.parent, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, encoding="utf-8", errors="replace", bufsize=1,
+                env={**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"},
+                **PROCESS_GROUP,
+            )
+        except OSError as e:
+            self.set_status(f"Couldn't start ChromaSCAD: {e}", ERR)
+            return
+        self.cancelled = False
+        self.started = time.monotonic()
+        self.progress.configure(value=0, maximum=1)
+        self.set_status("Rendering…", None)
+        self.render_btn.configure(state="disabled")
+        self.cancel_btn.configure(state="normal")
+        threading.Thread(target=self.read_output, args=(self.proc,), daemon=True).start()
+        self.root.after(50, self.drain_output)
+
+    def read_output(self, proc: subprocess.Popen) -> None:
+        with proc.stdout:  # closed afterwards, or every render leaks a file handle
+            for line in proc.stdout:
+                self.lines.put(line)
+        proc.wait()
+        self.lines.put(None)
+
+    def drain_output(self) -> None:
+        finished = False
+        try:
+            while True:
+                line = self.lines.get_nowait()
+                if line is None:
+                    finished = True
+                    break
+                self.handle_line(line)
+        except queue.Empty:
+            pass
+        if finished:
+            self.finish()
+        else:
+            self.root.after(50, self.drain_output)
+
+    def handle_line(self, line: str) -> None:
+        tag = None
+        if m := TOTAL_RE.match(line):
+            self.progress.configure(maximum=int(m.group(1)), value=0)
+        elif m := PROGRESS_RE.match(line):
+            done, total, status = int(m.group(1)), int(m.group(2)), m.group(3)
+            self.progress.configure(maximum=total, value=done)
+            self.set_status(f"Rendering… {done}/{total}", None)
+            tag = {"ok": None, "empty": "warn", "failed": "err"}[status]
+        elif line.startswith(("warning:", "skipping 3MF")):
+            tag = "warn"
+        elif line.startswith("wrote "):
+            tag = "ok"
+        elif "error" in line.lower():
+            tag = "err"
+        elif line.startswith("Done in"):
+            tag = "bold"
+        elif line.startswith("    "):
+            tag = "dim"
+        if out := self.out_root():
+            line = line.replace(str(out.resolve()) + os.sep, "")  # outputs shown relative to the output folder
+        self.log(line, tag)
+
+    def finish(self) -> None:
+        code = self.proc.returncode
+        self.proc = None
+        secs = time.monotonic() - self.started
+        self.render_btn.configure(state="normal")
+        self.cancel_btn.configure(state="disabled")
+        summary = self.last_line_starting("Done in")
+        if self.cancelled:
+            self.set_status(f"Cancelled after {secs:.1f}s.", WARN)
+        elif code == 0:
+            empty = summary and not re.search(r"\b0 empty", summary)
+            self.set_status(("⚠ " if empty else "✓ ") + (summary or f"Done in {secs:.1f}s"),
+                            WARN if empty else OK)
+        elif code == 1:
+            self.set_status("✗ " + (summary or "Some renders failed") + "  (see log)", ERR)
+        else:
+            self.set_status(f"✗ ChromaSCAD stopped with exit code {code}  (see log)", ERR)
+        self.log(f"\n[exit {code}]\n", "dim")
+
+    def last_line_starting(self, prefix: str) -> str | None:
+        text = self.log_text.get("1.0", "end").splitlines()
+        for line in reversed(text):
+            if line.startswith(prefix):
+                return line.strip()
+        return None
+
+    def cancel(self) -> None:
+        if not self.running:
+            return
+        self.cancelled = True
+        kill_tree(self.proc)
+        self.set_status("Cancelling…", WARN)
+
+    def reveal(self) -> None:
+        out = self.out_root()
+        if not out:
+            return
+        target = out
+        # With subfolders and exactly one set chosen, open that set's folder.
+        chosen = [n for n, v in self.set_vars.items() if v.get()]
+        if self.has_json and self.subfolders_var.get() and len(chosen) == 1:
+            folder = out / cs.safe_names(list(self.set_vars))[chosen[0]]
+            if folder.is_dir():
+                target = folder
+        if not target.is_dir():
+            self.set_status(f"Output folder doesn't exist yet: {target}", WARN)
+            return
+        try:
+            if WINDOWS:
+                os.startfile(target)
+            else:
+                subprocess.Popen(["open" if MAC else "xdg-open", str(target)])
+        except OSError as e:
+            self.set_status(f"Couldn't open {target}: {e}", WARN)
+
+    # ------------------------------------------------------------- views --
+
+    def toggle_compact(self) -> None:
+        self.set_compact(not self.compact)
+
+    def remember_geometry(self) -> None:
+        self.state["geometry_compact" if self.compact else "geometry"] = self.root.geometry()
+        if not self.compact:
+            self.state["sash"] = self.panes.sashpos(0)
+
+    def place_sash(self) -> None:
+        if not self.compact:
+            self.panes.sashpos(0, int(self.state.get("sash") or 340))
+
+    def set_compact(self, compact: bool, startup: bool = False) -> None:
+        """Compact view: just the model, Render, a short log, and the Full view button."""
+        self.compact_var.set(compact)
+        if compact == self.compact:
+            return
+        if not startup:  # before the window is drawn its geometry is meaningless
+            self.remember_geometry()
+        self.compact = compact
+
+        if compact:
+            self.panes.forget(self.left_pane)
+        else:
+            self.panes.insert(0, self.left_pane, weight=1)
+        for items in self.layouts:
+            for w, _, _ in items:
+                w.pack_forget()
+            for w, info, full_only in items:
+                if not (compact and full_only):
+                    w.pack(**info)
+        self.log_text.configure(height=6 if compact else 12)
+        self.view_btn.configure(text="Full view" if compact else "Compact view")
+
+        # Restore this view's own size, keeping the window where it is.
+        self.root.minsize(*((420, 220) if compact else (860, 560)))
+        saved = self.state.get("geometry_compact" if compact else "geometry")
+        size = saved.split("+")[0] if saved else ("620x340" if compact else "1100x720")
+        if startup and saved:
+            self.root.geometry(saved)  # not drawn yet, so use the saved position too
+        else:
+            self.root.geometry(f"{size}+{self.root.winfo_x()}+{self.root.winfo_y()}")
+        if not startup:
+            self.root.update_idletasks()  # let the window take its new size before placing the divider
+            self.place_sash()
+
+    # ---------------------------------------------------------------- log --
+
+    def clear_log(self) -> None:
+        self.log_text.configure(state="normal")
+        self.log_text.delete("1.0", "end")
+        self.log_text.configure(state="disabled")
+
+    def log(self, text: str, tag: str | None = None) -> None:
+        at_end = self.log_text.yview()[1] >= 0.999
+        self.log_text.configure(state="normal")
+        self.log_text.insert("end", text, (tag,) if tag else ())
+        self.log_text.configure(state="disabled")
+        if at_end:
+            self.log_text.see("end")
+
+    def set_status(self, text: str, colour: str | None) -> None:
+        self.status_label.configure(text=text, foreground=colour or "")
+
+    # --------------------------------------------------------------- quit --
+
+    def quit(self) -> None:
+        if self.running:
+            if not messagebox.askyesno("ChromaSCAD", "A render is still running. Stop it and quit?"):
+                return
+            self.cancel()
+        self.root.after_cancel(self.poll_id)
+        self.remember_geometry()
+        self.state["compact"] = self.compact
+        self.state["options"] = {
+            "threemf": self.threemf_var.get(),
+            "keep_stl": self.keep_stl_var.get(),
+            "subfolders": self.subfolders_var.get(),
+            "verbose": self.verbose_var.get(),
+            "jobs": self.jobs_var.get(),
+            "out": self.out_var.get(),
+        }
+        save_state(self.state)
+        self.root.destroy()
+
+
+def main() -> None:
+    initial = Path(sys.argv[1]) if len(sys.argv) > 1 else None
+    root = tk.Tk()
+    App(root, initial)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()
