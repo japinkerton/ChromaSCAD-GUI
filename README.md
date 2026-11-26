@@ -1,145 +1,338 @@
 # ChromaSCAD
 
-Design multi-color / multi-material models in a single OpenSCAD file, then render
-one STL per color plus a combined multi-part **3MF** ready for your slicer.
+Design a multi-color or multi-material print in a single OpenSCAD file, and let
+ChromaSCAD turn it into files your slicer understands: one STL per color, plus a
+combined **3MF** that loads as a single object with one part per color.
 
-Requires Python 3.10+ and OpenSCAD. No other dependencies. Supported on macOS and
-Windows.
+- **One file, many colors.** Mark each color's geometry with a simple `if` block.
+  OpenSCAD's preview still shows the whole model in color.
+- **Ready to slice.** The 3MF opens in PrusaSlicer, OrcaSlicer, and Bambu Studio as
+  one object, with every part already aligned. Just assign a filament to each part.
+- **Size variants in one go.** If your model has OpenSCAD Customizer parameter
+  sets, ChromaSCAD renders every set, or just the ones you pick.
+- **GUI or command line.** Browse to a model and re-render with one click, or
+  script it from a terminal. Both produce identical files.
+- **Fast.** Colors and sets render in parallel, one OpenSCAD process per CPU core.
+- **Nothing extra to install.** ChromaSCAD needs only Python and OpenSCAD.
 
-Linux isn't officially supported yet. The code has Linux handling (it looks for
-OpenSCAD in `/usr/bin`, `/usr/local/bin`, and `/snap/bin`, keeps GUI settings in
-`~/.config/chromascad/`, and needs `python3-tk` or `python3-tkinter` for the GUI),
-but it hasn't been tested there.
+## Contents
 
-## The CC_COLOR convention
+- [Requirements](#requirements)
+- [Installation](#installation)
+- [Quick start](#quick-start)
+- [Preparing your model](#preparing-your-model)
+- [Parameter sets](#parameter-sets)
+- [Using the GUI](#using-the-gui)
+- [Using the command line](#using-the-command-line)
+- [Output files](#output-files)
+- [Configuration](#configuration)
+- [Troubleshooting](#troubleshooting)
+- [Contributing](#contributing)
+- [License](#license)
 
-Declare two variables in a Color Control section, and wrap each color's geometry
-in its own `if`. The `if` blocks can go anywhere in the model; in this example they
-are grouped in one module:
+## Requirements
+
+- **macOS or Windows.** Linux isn't officially supported yet (see [Platform notes](#platform-notes)).
+- **Python 3.10 or newer**, from [python.org](https://www.python.org/downloads/) or
+  the Microsoft Store. Both include Tk, which the GUI needs.
+- **[OpenSCAD](https://openscad.org/downloads.html)**, installed in the usual place.
+  ChromaSCAD finds it automatically (see [Configuration](#configuration) if it doesn't).
+
+## Installation
+
+Download the repository (**Code ▸ Download ZIP** on GitHub, then unzip it) or clone it:
+
+```
+git clone https://github.com/japinkerton/ChromaSCAD-GUI.git
+```
+
+There's nothing to build or install. Keep the files together in one folder.
+
+**Windows:** files downloaded from the internet are marked as blocked, so Windows
+shows a security warning the first time you double-click `ChromaSCAD.bat`. To
+clear it, right-click the file, choose **Properties**, and tick **Unblock**. To
+unblock every file at once, run this in PowerShell from the ChromaSCAD folder:
+
+```
+Get-ChildItem -Recurse | Unblock-File
+```
+
+## Quick start
+
+1. Start the GUI: double-click `ChromaSCAD.command` (macOS) or `ChromaSCAD.bat` (Windows).
+2. Click **Folder…**, choose the ChromaSCAD folder, and select `examples/demo.scad`
+   in the file browser.
+3. Click **Render**.
+4. Click **Show outputs**. The `small` and `large` folders each hold three STLs
+   and a 3MF. Open a 3MF in your slicer to see one badge made of three parts.
+
+From a terminal, the same render is:
+
+```
+python3 chromascad.py examples/demo.scad     # macOS
+python chromascad.py examples\demo.scad      # Windows
+```
+
+## Preparing your model
+
+ChromaSCAD uses a small convention, called **CC_COLOR**, that you add to your model:
+
+1. Add two variables near the top of the file:
+   - `CC_COLOR_COUNT`: how many colors the model has.
+   - `CC_COLOR`: which color to draw. `0` means all of them.
+2. Wrap each color's geometry in an `if` block that checks `CC_COLOR`.
 
 ```openscad
 /* [Color Control] */
-//This section is used to automatically render colors separately.  You shouldn't need to touch these values.
+// How many colors this model has.
 CC_COLOR_COUNT = 3;
 
-//0 renders all colors.  Individual colors can be rendered separately by setting this to each index up to CC_COLOR_COUNT
+// 0 shows every color. ChromaSCAD sets this to 1, 2, 3, ... to render each color on its own.
 CC_COLOR = 0;
 
-module build()
+if (CC_COLOR == 0 || CC_COLOR == 1)
 {
-    if (CC_COLOR == 0 || CC_COLOR == 1)
-    {
-        color("red")
-        {
-            base();
-        }
-    }
-    if (CC_COLOR == 0 || CC_COLOR == 2)
-    {
-        color("blue")
-        {
-            inlay();
-        }
-    }
-    if (CC_COLOR == 0 || CC_COLOR == 3)
-    {
-        color("yellow")
-        {
-            textLayer();
-        }
-    }
+    color("red") base();
 }
 
-build();
+if (CC_COLOR == 0 || CC_COLOR == 2)
+{
+    color("blue") inlay();
+}
+
+if (CC_COLOR == 0 || CC_COLOR == 3)
+{
+    color("yellow") label();
+}
 ```
 
-Use separate `if` blocks, not `else if`: with `CC_COLOR = 0` every block must run so
-the preview shows all colors.
+ChromaSCAD runs OpenSCAD once per color with `-D CC_COLOR=1`, `-D CC_COLOR=2`, and
+so on. In OpenSCAD itself, `CC_COLOR = 0` keeps showing the whole model.
+`examples/demo.scad` is a complete working example.
 
-ChromaSCAD runs OpenSCAD once per color with `-D CC_COLOR=n`. See `examples/demo.scad`.
+**Rules of thumb:**
 
-A model with no `CC_COLOR_COUNT` (in the .scad or its parameter set) is rendered
-as a single color: one STL with all its geometry, plus a one-part 3MF.
-
-ChromaSCAD reads `CC_COLOR_COUNT` from the file's text rather than running the
-model, so write it as a plain number (`CC_COLOR_COUNT = 3;`). A calculated value
-such as `CC_COLOR_COUNT = len(COLORS);` stops the render with an error; set the
-count in the parameter set or pass `-c N` instead.
+- **Use separate `if` blocks, not `else if`.** With `CC_COLOR = 0`, every block has
+  to run so the preview shows all the colors.
+- **The `if` blocks can go anywhere:** at the top level, inside a module, or in an
+  included file.
+- **Wrap whole parts, not pieces inside `difference()` or `intersection()`.** When
+  ChromaSCAD renders one color, the other colors' blocks disappear, so their cuts
+  don't happen. Worse, a cutting shape can end up exported as a solid part.
+- **Write `CC_COLOR_COUNT` as a plain number**, like `CC_COLOR_COUNT = 3;`.
+  ChromaSCAD reads the number from the file without running the model, so it
+  can't work out a calculated value like `len(COLORS)`. If your count has to be
+  calculated, set it in a parameter set or pass `-c N` instead.
+- **Inlays:** subtract the inlay from the base in the base's color block, and add
+  it back in its own block. The parts then fit together without overlapping.
+- **No color convention?** A model without `CC_COLOR_COUNT` renders as one color:
+  a single STL, plus a 3MF with one part.
 
 ## Parameter sets
 
-If `model.json` (an OpenSCAD Customizer file) exists next to `model.scad`, every
-parameter set is rendered. A set can override `CC_COLOR_COUNT`. Without a JSON,
-the model renders once using its own defaults.
+If an OpenSCAD Customizer parameter-set file (`model.json`) sits next to
+`model.scad`, ChromaSCAD renders every set in it. Each set gets its own output
+folder. Without a JSON file, the model renders once with its own default values.
 
-## Usage
+Save sets from OpenSCAD's Customizer panel, or write the file by hand. All values
+are strings:
 
+```json
+{
+    "fileFormatVersion": "1",
+    "parameterSets": {
+        "small": { "BADGE_SIZE": "30" },
+        "large": { "BADGE_SIZE": "60" }
+    }
+}
 ```
-python3 chromascad.py model.scad              # render everything
-python3 chromascad.py model.scad --list       # show what would be produced
-python3 chromascad.py model.scad -s large     # one parameter set (repeatable)
-python3 chromascad.py model.scad -o out -j 4  # output dir, 4 parallel renders
-python3 chromascad.py model.scad --no-stl     # 3MF only
-python3 chromascad.py model.scad --no-3mf     # STLs only
-python3 chromascad.py model.scad --flat       # no per-set subfolders
-python3 chromascad.py model.scad --dry-run    # print OpenSCAD commands
-```
 
-Outputs (with subfolders): `out/<set>/<model>_<set>_<n>.stl` and `out/<set>/<model>_<set>.3mf`.
+A set can include its own `CC_COLOR_COUNT` if it has a different number of colors
+from the file's default. Sets saved from the Customizer list every parameter,
+including `CC_COLOR`. That's normal.
 
-A color that renders no geometry gives a warning and is left out of the 3MF.
-Any failed render makes the tool exit with code 1, and that set's 3MF is skipped.
+## Using the GUI
 
-The 3MF holds one object with one part per color, all aligned. PrusaSlicer, Orca,
-and Bambu Studio load it as a single object, and you assign a filament to each part.
-
-## config.json
-
-Read from the script's folder. Command-line flags override it.
-
-| key | meaning |
-|---|---|
-| `openscad_path` | OpenSCAD binary; empty = search PATH (`openscad`, `openscad-nightly`), then the installer's usual place: `/Applications/OpenSCAD.app` on macOS or `Program Files\OpenSCAD\openscad.com` on Windows |
-| `separate_subfolders` | default for `--subfolders` / `--flat` |
-| `render_combined_colors` | build the 3MF by default |
-| `jobs` | parallel renders; `0` = CPU count |
-
-## GUI
+Start it by double-clicking `ChromaSCAD.command` (macOS) or `ChromaSCAD.bat`
+(Windows), or from a terminal:
 
 ```
 python3 chromascad_gui.py [model.scad]   # macOS
 python chromascad_gui.py [model.scad]    # Windows
 ```
 
-Or double-click `ChromaSCAD.command` (macOS) or `ChromaSCAD.bat` (Windows).
+1. **Pick a model** in the file browser on the left. The **Sets** column shows how
+   many parameter sets each model has. **Folder…** changes the folder being
+   browsed, and **File ▸ Open…** opens a model from anywhere.
+2. **Choose parameter sets** to render. They're all ticked by default.
+3. **Set options** if you want: where outputs go, whether to build the 3MF, keep
+   the STLs, use per-set subfolders, show OpenSCAD's full output, and how many
+   renders to run at once.
+4. **Click Render.** Edit the model in OpenSCAD and click **Render** again as often
+   as you like. Every render re-reads the `.scad` and `.json` files, so changes and
+   new sets are picked up automatically.
+5. **Click Show outputs** to open the output folder.
 
-On Windows, files downloaded from the internet are marked as blocked, so double-clicking
-`ChromaSCAD.bat` shows a security warning first. To clear it, open the file's
-Properties and tick **Unblock**, or run `Get-ChildItem -Recurse | Unblock-File` in
-PowerShell from the ChromaSCAD folder.
+**Compact view** shrinks the window to just the model name, the **Render** button,
+and a short log, which is handy beside OpenSCAD while you work. Click **Full view**
+to go back. The GUI reopens in whichever view you used last.
 
-Browse to a `.scad` file on the left (the **Sets** column shows how many parameter
-sets its JSON has), then press **Render** (⌘R) as often as you like. Every render
-re-reads the `.scad` and `.json` from disk, so edits and new sets are picked up.
-Untick sets to render only some of them. Options map to the CLI flags above.
-⌘. or Esc cancels, stopping every OpenSCAD job.
-**Compact view** (⌘\\ or View ▸ Compact View) shrinks the window to the model,
-Render, a short log, and a **Full view** button. The app reopens in the last view
-used. The GUI runs `chromascad.py`, so its output and files are identical to the
-command line. Window size, options, the browse folder, and recent files are saved
-in `gui_state.json` under `~/Library/Application Support/ChromaSCAD/` (macOS)
-or `%APPDATA%\ChromaSCAD\` (Windows). Shortcuts use ⌘ on macOS and Ctrl on Windows. With Python from the Microsoft Store, Windows redirects
-the Windows location to `%LOCALAPPDATA%\Packages\PythonSoftwareFoundation.Python.3.*\LocalCache\Roaming\ChromaSCAD\`;
-the app finds it either way, but that's where to look in Explorer.
+| Action | macOS | Windows |
+|---|---|---|
+| Render | ⌘R | Ctrl+R |
+| Open a model | ⌘O | Ctrl+O |
+| Cancel the render | ⌘. or Esc | Ctrl+. or Esc |
+| Toggle compact view | ⌘\\ | Ctrl+\\ |
 
-## Tests
+The window size, options, browse folder, and recent files are remembered between
+sessions, in `gui_state.json`:
+
+- **macOS:** `~/Library/Application Support/ChromaSCAD/`
+- **Windows:** `%APPDATA%\ChromaSCAD\`. With Python from the Microsoft Store,
+  Windows quietly moves it to
+  `%LOCALAPPDATA%\Packages\PythonSoftwareFoundation.Python.3.*\LocalCache\Roaming\ChromaSCAD\`.
+
+## Using the command line
+
+```
+python3 chromascad.py MODEL.scad [options]
+```
+
+On Windows, use `python` instead of `python3`.
+
+**Common tasks:**
+
+| To do this | Run |
+|---|---|
+| Render every color of every set | `python3 chromascad.py model.scad` |
+| Preview what would be rendered | `python3 chromascad.py model.scad --list` |
+| Render only some sets | `python3 chromascad.py model.scad -s small -s large` |
+| Write the outputs somewhere else | `python3 chromascad.py model.scad -o ~/prints` |
+| Get just the 3MF | `python3 chromascad.py model.scad --no-stl` |
+| Get just the STLs | `python3 chromascad.py model.scad --no-3mf` |
+
+**All options:**
+
+| Option | What it does |
+|---|---|
+| `-s NAME`, `--set NAME` | Render only this parameter set. Repeat it for more sets. Default: all sets. |
+| `-o DIR`, `--out DIR` | Output folder. Default: next to the `.scad` file. |
+| `-c N`, `--colors N` | Use this color count instead of the one in the model or set. |
+| `-j N`, `--jobs N` | How many OpenSCAD renders to run at once. Default: one per CPU core. |
+| `--no-3mf` | Skip the combined 3MF and keep only the STLs. |
+| `--3mf` | Build the combined 3MF. This is the default unless `config.json` turns it off. |
+| `--no-stl` | Delete the per-color STLs once the 3MF is built. |
+| `--subfolders` | Put each parameter set in its own folder (the default). |
+| `--flat` | Put every output in one folder. |
+| `--openscad PATH` | Use this OpenSCAD program. |
+| `--list` | Show the sets, colors, and files that would be produced, and render nothing. |
+| `--dry-run` | Print the OpenSCAD commands, and render nothing. |
+| `-v`, `--verbose` | Show OpenSCAD's full output for every render. |
+
+**Exit codes:** `0` means everything rendered, `1` means at least one render
+failed, and `2` means a problem with the command or the model's setup (for
+example, an unknown set name).
+
+## Output files
+
+By default, outputs go next to the model, with one folder per parameter set:
+
+```
+examples/
+├── demo.scad
+├── demo.json
+├── small/
+│   ├── demo_small_1.stl
+│   ├── demo_small_2.stl
+│   ├── demo_small_3.stl
+│   └── demo_small.3mf
+└── large/
+    ├── demo_large_1.stl
+    ├── demo_large_2.stl
+    ├── demo_large_3.stl
+    └── demo_large.3mf
+```
+
+- The number in each STL's name is its color, matching `CC_COLOR`.
+- With `--flat`, the same files go straight into the output folder.
+- A model without a JSON file produces `model_1.stl`, `model_2.stl`, and so on, plus `model.3mf`.
+- Set names are adjusted where needed to make safe file names on every system.
+
+**In the slicer:** open the 3MF and you'll see one object made of one part per
+color, already aligned. Assign a filament to each part and slice. The parts are
+named `color_1`, `color_2`, and so on, though some slicers show the object's name
+for every part instead.
+
+**When something goes wrong:**
+
+- A color that comes out empty gives a warning and is left out of the 3MF.
+- A render that fails, including a failed `assert()` in the model, is reported with
+  OpenSCAD's error message, and that set's 3MF isn't built.
+- OpenSCAD warnings are shown even when a render succeeds.
+
+Re-rendering an unchanged model gives a byte-for-byte identical 3MF, so version
+control only sees real changes.
+
+## Configuration
+
+`config.json`, in the ChromaSCAD folder, sets the command-line defaults. Options
+on the command line override it. The GUI's own options take priority too, but it
+still uses `openscad_path`.
+
+| Key | Meaning |
+|---|---|
+| `openscad_path` | The OpenSCAD program to use. Leave it empty to search automatically. |
+| `separate_subfolders` | `true` gives each parameter set its own folder, like `--subfolders`. |
+| `render_combined_colors` | `true` builds the 3MF by default. |
+| `jobs` | Renders to run at once. `0` means one per CPU core. |
+
+When `openscad_path` is empty, ChromaSCAD looks for `openscad` or `openscad-nightly`
+on your PATH, then in the standard install locations:
+
+- **macOS:** `/Applications/OpenSCAD.app`, then `/Applications/OpenSCAD-Nightly.app`.
+- **Windows:** `OpenSCAD` and `OpenSCAD (Nightly)` under `Program Files`,
+  `Program Files (x86)`, and `%LOCALAPPDATA%`, plus `%LOCALAPPDATA%\Programs\OpenSCAD`.
+  It uses `openscad.com`, the console version, so OpenSCAD's messages appear in
+  the output.
+
+## Troubleshooting
+
+- **"OpenSCAD not found":** set `openscad_path` in `config.json`, or pass
+  `--openscad PATH`.
+- **Only one color was rendered:** check that `CC_COLOR_COUNT` is a plain number
+  at the start of its own line, like `CC_COLOR_COUNT = 3;`.
+- **A color produced no geometry:** no `if` block drew anything for that color.
+  Check the `CC_COLOR` numbers in your blocks against `CC_COLOR_COUNT`.
+- **A part is missing a cut, or a cutting shape shows up as a solid part:** a
+  color's `if` block is inside a `difference()` or `intersection()`. Move it
+  outside, so it wraps the whole part.
+- **The GUI doesn't start:** run `python3 chromascad_gui.py` (or
+  `python chromascad_gui.py` on Windows) from a terminal to see the error. If Tk
+  is missing, install Python from python.org.
+
+### Platform notes
+
+- **Windows:** Microsoft Store Python has no `py` command, so these instructions
+  use `python`. `ChromaSCAD.bat` tries `pyw` first, then `pythonw`, so it works
+  either way.
+- **Linux:** not officially supported yet. The code includes Linux handling: it
+  looks for OpenSCAD in `/usr/bin`, `/usr/local/bin`, and `/snap/bin`, keeps GUI
+  settings in `~/.config/chromascad/`, and needs `python3-tk` or `python3-tkinter`
+  for the GUI. It hasn't been tested there, though, and Flatpak and AppImage
+  installs of OpenSCAD aren't found automatically.
+
+## Contributing
+
+Bug reports and pull requests are welcome. Please keep ChromaSCAD standard-library
+only, and keep rendering logic in `chromascad.py` (the GUI is a thin wrapper
+around it). Run the tests before sending changes:
 
 ```
 python3 -m unittest discover -s tests -v
 ```
 
-Standard library only. End-to-end tests render with OpenSCAD and are skipped if it
-isn't installed; GUI tests are skipped when Tk or a display isn't available.
+Tests that need OpenSCAD are skipped if it isn't installed, and GUI tests are
+skipped when Tk or a display isn't available.
 
 ## License
 
