@@ -178,6 +178,7 @@ class App:
 
         opts = self.state.get("options", {})
         self.threemf_var = tk.BooleanVar(value=opts.get("threemf", bool(self.cfg.get("render_combined_colors", True))))
+        self.merge_var = tk.BooleanVar(value=opts.get("merge", bool(self.cfg.get("merge_sets", False))))
         self.keep_stl_var = tk.BooleanVar(value=opts.get("keep_stl", True))
         self.subfolders_var = tk.BooleanVar(value=opts.get("subfolders", bool(self.cfg.get("separate_subfolders", True))))
         self.verbose_var = tk.BooleanVar(value=opts.get("verbose", False))
@@ -288,15 +289,21 @@ class App:
 
         crow = ttk.Frame(opts)
         crow.pack(fill="x", pady=(6, 0))
-        ttk.Checkbutton(crow, text="Combined 3MF", variable=self.threemf_var,
+        ttk.Checkbutton(crow, text="3MF per set", variable=self.threemf_var,
                         command=self.sync_stl_option).pack(side="left")
+        self.merge_chk = ttk.Checkbutton(crow, text="One 3MF with all sets", variable=self.merge_var,
+                                         command=self.sync_stl_option)
+        self.merge_chk.pack(side="left", padx=(12, 0))
         self.keep_stl_chk = ttk.Checkbutton(crow, text="Keep STLs", variable=self.keep_stl_var)
         self.keep_stl_chk.pack(side="left", padx=(12, 0))
-        ttk.Checkbutton(crow, text="Per-set subfolders", variable=self.subfolders_var).pack(side="left", padx=(12, 0))
-        ttk.Checkbutton(crow, text="Verbose", variable=self.verbose_var).pack(side="left", padx=(12, 0))
-        ttk.Label(crow, text="(0 = all cores)", foreground=DIM).pack(side="right")
-        ttk.Spinbox(crow, from_=0, to=256, width=4, textvariable=self.jobs_var).pack(side="right", padx=(4, 4))
-        ttk.Label(crow, text="Jobs:").pack(side="right")
+
+        frow = ttk.Frame(opts)
+        frow.pack(fill="x", pady=(4, 0))
+        ttk.Checkbutton(frow, text="Per-set subfolders", variable=self.subfolders_var).pack(side="left")
+        ttk.Checkbutton(frow, text="Verbose", variable=self.verbose_var).pack(side="left", padx=(12, 0))
+        ttk.Label(frow, text="(0 = all cores)", foreground=DIM).pack(side="right")
+        ttk.Spinbox(frow, from_=0, to=256, width=4, textvariable=self.jobs_var).pack(side="right", padx=(4, 4))
+        ttk.Label(frow, text="Jobs:").pack(side="right")
 
         act = ttk.Frame(right)
         act.pack(fill="x", pady=(10, 0))
@@ -488,12 +495,14 @@ class App:
             self.has_json = False
             self.params_var.set("")
             ttk.Label(self.sets_frame, text=str(e), foreground=ERR, wraplength=600).pack(anchor="w")
+            self.sync_stl_option()
             return
 
         self.has_json = json_path is not None
         self.params_var.set(json_path.name if json_path else "No JSON. Renders the .scad defaults.")
         for b in (self.all_btn, self.none_btn):
             b.configure(state="normal" if self.has_json and len(sets) > 1 else "disabled")
+        self.sync_stl_option()
 
         old = {k: v.get() for k, v in self.set_vars.items()}
         self.set_vars = {}
@@ -532,9 +541,15 @@ class App:
 
     # ------------------------------------------------------------ options --
 
+    @property
+    def merging(self) -> bool:
+        """The merged 3MF needs parameter sets; without a JSON the option is greyed out."""
+        return self.merge_var.get() and self.has_json
+
     def sync_stl_option(self) -> None:
-        # --no-stl without a 3MF would produce nothing, so STLs are forced on.
-        if self.threemf_var.get():
+        self.merge_chk.configure(state="normal" if self.has_json else "disabled")
+        # --no-stl without any 3MF would produce nothing, so STLs are forced on.
+        if self.threemf_var.get() or self.merging:
             self.keep_stl_chk.configure(state="normal")
         else:
             self.keep_stl_var.set(True)
@@ -585,7 +600,8 @@ class App:
             args += ["-j", str(jobs)]
         # Always explicit, so config.json can't silently override what the window shows.
         args.append("--3mf" if self.threemf_var.get() else "--no-3mf")
-        if self.threemf_var.get() and not self.keep_stl_var.get():
+        args.append("--merge" if self.merging else "--no-merge")
+        if (self.threemf_var.get() or self.merging) and not self.keep_stl_var.get():
             args.append("--no-stl")
         args.append("--subfolders" if self.subfolders_var.get() else "--flat")
         if self.verbose_var.get():
@@ -659,7 +675,7 @@ class App:
             self.progress.configure(maximum=total, value=done)
             self.set_status(f"Rendering… {done}/{total}", None)
             tag = {"ok": None, "empty": "warn", "failed": "err"}[status]
-        elif line.startswith(("warning:", "skipping 3MF")):
+        elif line.startswith(("warning:", "skipping 3MF", "skipping the merged", "leaving ")):
             tag = "warn"
         elif line.startswith("wrote "):
             tag = "ok"
@@ -806,6 +822,7 @@ class App:
         self.state["compact"] = self.compact
         self.state["options"] = {
             "threemf": self.threemf_var.get(),
+            "merge": self.merge_var.get(),
             "keep_stl": self.keep_stl_var.get(),
             "subfolders": self.subfolders_var.get(),
             "verbose": self.verbose_var.get(),

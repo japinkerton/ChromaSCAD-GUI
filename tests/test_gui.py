@@ -101,7 +101,7 @@ class ArgsTests(GuiCase):
         return self.app.build_args()[3:]  # drop python, -u, and the CLI path
 
     def test_all_sets_selected_renders_everything(self):
-        self.assertEqual(self.args(), [str(self.scad), "--3mf", "--subfolders"])
+        self.assertEqual(self.args(), [str(self.scad), "--3mf", "--no-merge", "--subfolders"])
 
     def test_subset_of_sets(self):
         self.app.set_vars["b"].set(False)
@@ -118,7 +118,8 @@ class ArgsTests(GuiCase):
         self.app.keep_stl_var.set(False)
         self.app.subfolders_var.set(False)
         self.app.verbose_var.set(True)
-        self.assertEqual(self.args()[1:], ["-o", str(self.tmp / "out"), "-j", "3", "--3mf", "--no-stl", "--flat", "-v"])
+        self.assertEqual(self.args()[1:], ["-o", str(self.tmp / "out"), "-j", "3", "--3mf", "--no-merge",
+                                           "--no-stl", "--flat", "-v"])
 
     def test_turning_off_the_3mf_forces_stls_on(self):
         self.app.keep_stl_var.set(False)
@@ -127,6 +128,33 @@ class ArgsTests(GuiCase):
         self.assertTrue(self.app.keep_stl_var.get())
         self.assertIn("--no-3mf", self.args())
         self.assertNotIn("--no-stl", self.args())
+
+    def test_merge_option(self):
+        self.app.merge_var.set(True)
+        self.assertIn("--merge", self.args())
+        # with only the merged 3MF, Keep STLs still applies
+        self.app.threemf_var.set(False)
+        self.app.keep_stl_var.set(False)
+        self.app.sync_stl_option()
+        self.assertFalse(self.app.keep_stl_var.get())
+        self.assertEqual(self.args()[1:], ["--no-3mf", "--merge", "--no-stl", "--subfolders"])
+
+    def test_merge_is_greyed_out_without_parameter_sets(self):
+        self.app.merge_var.set(True)
+        self.app.threemf_var.set(False)
+        self.app.keep_stl_var.set(False)
+        self.app.open_model(self.model(THREE_COLORS, name="plain.scad"))
+        self.assertIn("disabled", self.app.merge_chk.state())
+        self.assertTrue(self.app.keep_stl_var.get())  # nothing else to keep, so STLs are forced on
+        self.assertEqual(self.args()[1:], ["--no-3mf", "--no-merge", "--subfolders"])
+        self.app.open_model(self.scad)
+        self.assertNotIn("disabled", self.app.merge_chk.state())
+        self.assertTrue(self.app.merge_var.get())  # the choice survives the detour
+
+    def test_merge_choice_is_remembered(self):
+        self.app.merge_var.set(True)
+        self.reopen(self.scad)
+        self.assertTrue(self.app.merge_var.get())
 
     def test_bad_jobs_value_is_refused(self):
         self.app.jobs_var.set("lots")
@@ -178,6 +206,14 @@ class RenderTests(GuiCase):
             self.assertIn("6 ok, 0 empty, 0 failed", self.render())
         self.assertTrue((self.tmp / "b" / "model_b.3mf").is_file())
         self.assertIn(f"wrote {Path('b', 'model_b.3mf')}", self.app.log_text.get("1.0", "end"))  # b\ on Windows
+
+    def test_render_with_merge(self):
+        scad = self.model(THREE_COLORS, sets={"a": {}, "b": {"SIZE": "5"}})
+        self.open(scad)
+        self.app.merge_var.set(True)
+        self.assertIn("6 ok, 0 empty, 0 failed", self.render())
+        self.assertTrue((self.tmp / "model_all_sets.3mf").is_file())
+        self.assertIn("wrote model_all_sets.3mf", self.app.log_text.get("1.0", "end"))
 
     def test_failure_is_reported(self):
         self.open(self.model(FAILING_COLOR_2))

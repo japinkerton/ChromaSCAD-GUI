@@ -211,6 +211,34 @@ class StlAnd3mfTests(TempDirCase):
         self.assertEqual(first.read_bytes(), second.read_bytes())
 
 
+    def test_merged_3mf_has_an_object_per_set_laid_out_in_a_row(self):
+        a, b, c = self.tmp / "a.stl", self.tmp / "b.stl", self.tmp / "c.stl"
+        binary_stl(a, SQUARE)                                               # x 0..1
+        binary_stl(b, [((0, 0, 1), (1, 0, 1), (1, 1, 1))])                  # x 0..1
+        binary_stl(c, [((-5, 2, 0), (5, 2, 0), (5, 9, 0))])                 # x -5..5, y 2..9
+        out = self.tmp / "all.3mf"
+        cs.write_3mf_objects(out, [("m small", [(1, a), (2, b)]), ("m large", [(2, c)])], "m", spread=True)
+        model = read_3mf(out)
+        parents = [o for o in model.iterfind("m:resources/m:object", NS) if o.find("m:components", NS) is not None]
+        self.assertEqual([o.get("name") for o in parents], ["m small", "m large"])
+        self.assertEqual([len(o.findall(".//m:component", NS)) for o in parents], [2, 1])
+        # one shared material list, and each part points at its own color
+        self.assertEqual([m.get("name") for m in model.iterfind(".//m:basematerials/m:base", NS)],
+                         ["color_1", "color_2"])
+        self.assertEqual([(o.get("name"), o.get("pindex")) for o in mesh_objects(model)],
+                         [("color_1", "0"), ("color_2", "1"), ("color_2", "1")])
+        # the first set stays put; the second starts MERGE_GAP to its right, on the same row
+        items = model.findall("m:build/m:item", NS)
+        self.assertEqual([i.get("objectid") for i in items], [o.get("id") for o in parents])
+        moves = [[float(v) for v in i.get("transform").split()[9:]] for i in items]
+        self.assertEqual(moves, [[0, 0, 0], [1 + cs.MERGE_GAP + 5, -2, 0]])
+
+    def test_single_set_3mf_is_not_moved(self):
+        a = self.tmp / "a.stl"
+        binary_stl(a, SQUARE)
+        cs.write_3mf(self.tmp / "x.3mf", [(1, a)], "m")
+        self.assertIsNone(read_3mf(self.tmp / "x.3mf").find("m:build/m:item", NS).get("transform"))
+
 
 class RunJobTests(TempDirCase):
     """run_job() must read OpenSCAD's messages from stdout too: Windows' openscad.com
@@ -260,6 +288,24 @@ class ArgumentTests(TempDirCase):
         r = self.run_cli(self.model(THREE_COLORS), "--no-stl", "--no-3mf")
         self.assertEqual(r.returncode, 2)
         self.assertIn("would produce nothing", r.stderr)
+
+    def test_merge_alone_is_enough_output(self):
+        scad = self.model(THREE_COLORS, sets={"a": {}})
+        r = self.run_cli(scad, "--no-stl", "--no-3mf", "--merge", "--list")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("model_all_sets.3mf", r.stdout)
+
+    def test_merge_without_sets_and_nothing_else_is_rejected(self):
+        r = self.run_cli(self.model(THREE_COLORS), "--no-stl", "--no-3mf", "--merge", "--list")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("--merge needs parameter sets", r.stderr)
+
+    def test_merged_3mf_cannot_overwrite_a_set_output(self):
+        scad = self.model(THREE_COLORS, sets={"all_sets": {}})
+        r = self.run_cli(scad, "--flat", "--merge", "--list")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("would overwrite", r.stderr)
+        self.assertEqual(self.run_cli(scad, "--merge", "--list").returncode, 0)  # subfolders keep them apart
 
     def test_jobs_and_colors_must_be_positive(self):
         scad = self.model(THREE_COLORS)
@@ -403,6 +449,55 @@ class RenderTests(TempDirCase):
         r = self.run_cli(demo, "-o", self.tmp)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("6 ok, 0 empty, 0 failed", r.stdout)
+
+    def test_merge_puts_every_set_in_one_3mf(self):
+        sets = {"small": {"SIZE": "4"}, "two": {"CC_COLOR_COUNT": "2"}}
+        scad = self.model(THREE_COLORS, sets=sets, folder=self.tmp / "m")
+        r = self.run_cli(scad, "-o", self.tmp / "out", "--merge")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        files = self.files(self.tmp / "out")
+        self.assertIn("model_all_sets.3mf", files)
+        self.assertIn("small/model_small.3mf", files)  # the per-set files are still made
+        model = read_3mf(self.tmp / "out" / "model_all_sets.3mf")
+        parents = [o for o in model.iterfind("m:resources/m:object", NS) if o.find("m:components", NS) is not None]
+        self.assertEqual([o.get("name") for o in parents], ["model small", "model two"])
+        self.assertEqual([len(o.findall(".//m:component", NS)) for o in parents], [3, 2])
+        # each part is the same mesh as that set's own STL
+        parts = mesh_objects(model)
+        stls = [f"small/model_small_{i}.stl" for i in (1, 2, 3)] + [f"two/model_two_{i}.stl" for i in (1, 2)]
+        for obj, stl in zip(parts, stls):
+            verts, _ = cs.read_stl(self.tmp / "out" / stl)
+            self.assertEqual(len(obj.findall(".//m:vertex", NS)), len(verts), stl)
+
+    def test_merge_only_with_no_stl(self):
+        scad = self.model(THREE_COLORS, sets={"a": {}, "b": {"SIZE": "6"}})
+        r = self.run_cli(scad, "--merge", "--no-3mf", "--no-stl")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.files(), ["model.json", "model.scad", "model_all_sets.3mf"])
+
+    def test_merge_leaves_out_a_failed_set(self):
+        scad = self.model(THREE_COLORS + 'assert(SIZE < 50, "SIZE too big");\n',
+                          sets={"ok": {}, "bad": {"SIZE": "99"}})
+        r = self.run_cli(scad, "--merge")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("leaving 'bad' out of the merged 3MF", r.stdout)
+        model = read_3mf(self.tmp / "model_all_sets.3mf")
+        names = [o.get("name") for o in model.iterfind("m:resources/m:object", NS) if o.find("m:components", NS) is not None]
+        self.assertEqual(names, ["model ok"])
+
+    def test_merge_without_sets_is_a_note(self):
+        r = self.run_cli(self.model(THREE_COLORS), "--merge")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("--merge needs parameter sets", r.stdout)
+        self.assertNotIn("model_all_sets.3mf", self.files())
+
+    def test_merged_3mf_is_byte_identical_across_runs(self):
+        scad = self.model(THREE_COLORS, sets={"a": {}, "b": {"SIZE": "6"}})
+        self.assertEqual(self.run_cli(scad, "--merge", "-o", self.tmp / "1").returncode, 0)
+        time.sleep(2.1)
+        self.assertEqual(self.run_cli(scad, "--merge", "-o", self.tmp / "2").returncode, 0)
+        self.assertEqual((self.tmp / "1" / "model_all_sets.3mf").read_bytes(),
+                         (self.tmp / "2" / "model_all_sets.3mf").read_bytes())
 
 
 if __name__ == "__main__":

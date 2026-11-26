@@ -10,7 +10,8 @@ A model opts in by declaring two variables:
 
 and emitting only the geometry for color CC_COLOR (1..CC_COLOR_COUNT).
 ChromaSCAD renders each color to its own STL and combines them into one
-multi-part 3MF per customizer parameter set.
+multi-part 3MF per customizer parameter set. With --merge it also writes one
+3MF holding every set, each as its own object with a part per color.
 """
 
 from __future__ import annotations
@@ -35,6 +36,7 @@ DEFAULT_CONFIG = {
     "openscad_path": "",
     "separate_subfolders": True,
     "render_combined_colors": True,
+    "merge_sets": False,
     "jobs": 0,  # 0 = os.cpu_count()
 }
 WINDOWS = os.name == "nt"
@@ -45,6 +47,8 @@ PALETTE = [
     "#E53935", "#1E88E5", "#FDD835", "#43A047", "#8E24AA", "#FB8C00",
     "#00ACC1", "#F06292", "#6D4C41", "#9E9E9E", "#212121", "#FAFAFA",
 ]
+MERGED_SUFFIX = "all_sets"  # the merged 3MF is <model>_all_sets.3mf
+MERGE_GAP = 10.0  # mm between parameter sets laid out side by side in the merged 3MF
 EMPTY_MARKERS = ("top level object is empty", "current top level object is empty")
 # OpenSCAD reports errors such as a failed assert() on lines starting with this, but a
 # top-level failure can still export geometry and exit 0, so the text is what counts.
@@ -284,40 +288,74 @@ def read_stl(path: Path) -> Mesh:
     return verts, faces
 
 
-def write_3mf(path: Path, parts: list[tuple[int, Path]], model_name: str) -> None:
-    """parts: [(color_index, stl_path), ...] -> one object with a component per color."""
+Part = tuple[int, Path]  # (color index, STL path)
+
+
+def write_3mf(path: Path, parts: list[Part], model_name: str) -> None:
+    """One object with a part per color, left where it was modelled."""
+    write_3mf_objects(path, [(model_name, parts)], model_name, spread=False)
+
+
+def write_3mf_objects(path: Path, objects: list[tuple[str, list[Part]]], title: str, spread: bool) -> None:
+    """objects: [(name, [(color, stl), ...]), ...] -> one 3MF object per entry, each with
+    a component per color. With spread, the objects are laid out in a row along X,
+    MERGE_GAP apart, so parameter sets don't land on top of each other in the slicer."""
+    colors = sorted({color for _, parts in objects for color, _ in parts})
     out = [
         '<?xml version="1.0" encoding="UTF-8"?>',
         '<model unit="millimeter" xml:lang="en-US" '
         'xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">',
-        f' <metadata name="Title">{escape(model_name)}</metadata>',
+        f' <metadata name="Title">{escape(title)}</metadata>',
         ' <metadata name="Application">ChromaSCAD</metadata>',
         ' <resources>',
         '  <basematerials id="1">',
     ]
-    for color, _ in parts:
+    for color in colors:
         hexcol = PALETTE[(color - 1) % len(PALETTE)]
         out.append(f'   <base name="color_{color}" displaycolor="{hexcol}FF"/>')
     out.append('  </basematerials>')
 
-    for pindex, (color, stl) in enumerate(parts):
-        verts, faces = read_stl(stl)
-        out.append(f'  <object id="{pindex + 2}" name="color_{color}" type="model" pid="1" pindex="{pindex}">')
-        out.append('   <mesh><vertices>')
-        out.extend(f'<vertex x="{x:.6g}" y="{y:.6g}" z="{z:.6g}"/>' for x, y, z in verts)
-        out.append('   </vertices><triangles>')
-        out.extend(f'<triangle v1="{a}" v2="{b}" v3="{c}"/>' for a, b, c in faces)
-        out.append('   </triangles></mesh>')
+    next_id = 2
+    items: list[tuple[int, tuple[float, float, float, float]]] = []  # (parent id, bounding box)
+    for name, parts in objects:
+        part_ids = []
+        lo_x = lo_y = float("inf")
+        hi_x = float("-inf")
+        for color, stl in parts:
+            verts, faces = read_stl(stl)
+            for x, y, _ in verts:
+                lo_x, hi_x, lo_y = min(lo_x, x), max(hi_x, x), min(lo_y, y)
+            out.append(f'  <object id="{next_id}" name="color_{color}" type="model" pid="1" '
+                       f'pindex="{colors.index(color)}">')
+            out.append('   <mesh><vertices>')
+            out.extend(f'<vertex x="{x:.6g}" y="{y:.6g}" z="{z:.6g}"/>' for x, y, z in verts)
+            out.append('   </vertices><triangles>')
+            out.extend(f'<triangle v1="{a}" v2="{b}" v3="{c}"/>' for a, b, c in faces)
+            out.append('   </triangles></mesh>')
+            out.append('  </object>')
+            part_ids.append(next_id)
+            next_id += 1
+        out.append(f'  <object id="{next_id}" name={quoteattr(name)} type="model">')
+        out.append('   <components>')
+        out.extend(f'    <component objectid="{i}"/>' for i in part_ids)
+        out.append('   </components>')
         out.append('  </object>')
-
-    parent_id = len(parts) + 2
-    out.append(f'  <object id="{parent_id}" name={quoteattr(model_name)} type="model">')
-    out.append('   <components>')
-    out.extend(f'    <component objectid="{i + 2}"/>' for i in range(len(parts)))
-    out.append('   </components>')
-    out.append('  </object>')
+        items.append((next_id, (lo_x, hi_x, lo_y, 0.0)))
+        next_id += 1
     out.append(' </resources>')
-    out.append(f' <build><item objectid="{parent_id}"/></build>')
+
+    out.append(' <build>')
+    cursor = row_y = None
+    for parent_id, (lo_x, hi_x, lo_y, _) in items:
+        if not spread or lo_x == float("inf"):
+            out.append(f'  <item objectid="{parent_id}"/>')
+            continue
+        if cursor is None:  # the first set stays put; the rest line up to its right
+            cursor, row_y = lo_x, lo_y
+        tx, ty = cursor - lo_x + 0.0, row_y - lo_y + 0.0  # + 0.0 turns -0.0 into 0
+        out.append(f'  <item objectid="{parent_id}" transform="1 0 0 0 1 0 0 0 1 {tx:.6g} {ty:.6g} 0"/>')
+        cursor += (hi_x - lo_x) + MERGE_GAP
+    out.append(' </build>')
     out.append('</model>')
 
     content_types = (
@@ -373,10 +411,18 @@ def parse_args(argv: list[str], cfg: dict) -> argparse.Namespace:
     p.add_argument("-j", "--jobs", type=int, metavar="N",
                    default=cfg.get("jobs") or os.cpu_count() or 1, help="parallel OpenSCAD processes")
     p.add_argument("--no-3mf", dest="threemf", action="store_false",
-                   default=bool(cfg.get("render_combined_colors", True)), help="skip the combined 3MF")
+                   default=bool(cfg.get("render_combined_colors", True)), help="skip the 3MF for each parameter set")
     p.add_argument("--3mf", dest="threemf", action="store_true",
-                   help="build the combined 3MF (the default unless config.json turns it off)")
-    p.add_argument("--no-stl", dest="keep_stl", action="store_false", help="delete per-color STLs after building the 3MF")
+                   help="build a 3MF for each parameter set (the default unless config.json turns it off)")
+    merge = p.add_mutually_exclusive_group()
+    merge.add_argument("--merge", dest="merge", action="store_true",
+                       help="also write <model>_all_sets.3mf: every parameter set as its own object, "
+                            "with a part per color")
+    merge.add_argument("--no-merge", dest="merge", action="store_false",
+                       help="don't write the merged 3MF (the default unless config.json turns it on)")
+    p.set_defaults(merge=bool(cfg.get("merge_sets", False)))
+    p.add_argument("--no-stl", dest="keep_stl", action="store_false",
+                   help="delete per-color STLs once the 3MFs are built")
     layout = p.add_mutually_exclusive_group()
     layout.add_argument("--subfolders", dest="subfolders", action="store_true", help="one folder per parameter set")
     layout.add_argument("--flat", dest="subfolders", action="store_false", help="all outputs in one folder")
@@ -390,7 +436,7 @@ def parse_args(argv: list[str], cfg: dict) -> argparse.Namespace:
         p.error("--jobs must be >= 1")
     if a.colors is not None and a.colors < 1:
         p.error("--colors must be >= 1")
-    if not a.keep_stl and not a.threemf:
+    if not a.keep_stl and not a.threemf and not a.merge:
         p.error("--no-stl with --no-3mf would produce nothing")
     return a
 
@@ -421,6 +467,19 @@ def main(argv: list[str] | None = None) -> int:
     else:
         openscad = find_openscad(args.openscad, cfg.get("openscad_path", ""))
     plans = plan(scad, openscad, json_path, sets, out_root, args.subfolders, args.colors)
+    merged = None
+    if args.merge:
+        if json_path is None:
+            if not args.threemf and not args.keep_stl:
+                raise ChromaError("--merge needs parameter sets (a model.json), so --no-stl with "
+                                  "--no-3mf would produce nothing")
+            print("note: --merge needs parameter sets (a model.json); no merged 3MF")
+        else:
+            merged = out_root / f"{scad.stem}_{MERGED_SUFFIX}.3mf"
+            planned = {p.casefold() for sp in plans for p in (str(sp.threemf), *(str(j.stl) for j in sp.jobs))}
+            if str(merged).casefold() in planned:
+                raise ChromaError(f"the merged 3MF would overwrite another output: {merged}\n"
+                                  f"rename the parameter set, or use --subfolders")
     if args.colors is None and scad_default_color_count(scad) is None \
             and any("CC_COLOR_COUNT" not in p for p in sets.values()):
         print("note: no CC_COLOR_COUNT in the model; rendering it as a single color")
@@ -435,6 +494,8 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"  {j.stl}")
             if args.threemf:
                 print(f"  {sp.threemf}")
+        if merged:
+            print(f"\n[all sets] one object per set\n  {merged}")
         return 0
 
     all_jobs = [j for sp in plans for j in sp.jobs]
@@ -464,21 +525,39 @@ def main(argv: list[str] | None = None) -> int:
         if r.status == "empty":
             print(f"warning: set '{r.job.set_name}' color {r.job.color} produced no geometry; skipped")
 
+    packaged: list[Part] = []  # STLs that made it into a 3MF, for --no-stl
+    complete: list[tuple[SetPlan, list[Part]]] = []
+    for sp in plans:
+        rs = [results[(sp.name, j.color)] for j in sp.jobs]
+        parts = [(r.job.color, r.job.stl) for r in rs if r.status == "ok"]
+        if any(r.status == "failed" for r in rs):
+            reason = "some colors failed"
+        elif not parts:
+            reason = "no geometry"
+        else:
+            complete.append((sp, parts))
+            continue
+        if args.threemf:
+            print(f"skipping 3MF for '{sp.name}': {reason}")
+        if merged:
+            print(f"leaving '{sp.name}' out of the merged 3MF: {reason}")
+
     if args.threemf:
-        for sp in plans:
-            rs = [results[(sp.name, j.color)] for j in sp.jobs]
-            if any(r.status == "failed" for r in rs):
-                print(f"skipping 3MF for '{sp.name}': some colors failed")
-                continue
-            parts = [(r.job.color, r.job.stl) for r in rs if r.status == "ok"]
-            if not parts:
-                print(f"skipping 3MF for '{sp.name}': no geometry")
-                continue
+        for sp, parts in complete:
             write_3mf(sp.threemf, parts, scad.stem if not json_path else f"{scad.stem} {sp.name}")
             print(f"wrote {sp.threemf}")
-            if not args.keep_stl:
-                for _, stl in parts:
-                    stl.unlink(missing_ok=True)
+            packaged += parts
+    if merged:
+        if complete:
+            write_3mf_objects(merged, [(f"{scad.stem} {sp.name}", parts) for sp, parts in complete],
+                              scad.stem, spread=True)
+            print(f"wrote {merged}")
+            packaged += [p for _, parts in complete for p in parts]
+        else:
+            print("skipping the merged 3MF: no set rendered completely")
+    if not args.keep_stl:
+        for _, stl in packaged:
+            stl.unlink(missing_ok=True)
 
     print(f"Done in {time.monotonic() - t0:.1f}s: "
           f"{sum(r.status == 'ok' for r in results.values())} ok, "

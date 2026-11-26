@@ -9,7 +9,8 @@ combined **3MF** that loads as a single object with one part per color.
 - **Ready to slice.** The 3MF opens in PrusaSlicer, OrcaSlicer, and Bambu Studio as
   one object, with every part already aligned. Just assign a filament to each part.
 - **Size variants in one go.** If your model has OpenSCAD Customizer parameter
-  sets, ChromaSCAD renders every set, or just the ones you pick.
+  sets, ChromaSCAD renders every set, or just the ones you pick. It can also put
+  every set in one 3MF, each as its own object, ready to print together.
 - **GUI or command line.** Browse to a model and re-render with one click, or
   script it from a terminal. Both produce identical files.
 - **Fast.** Colors and sets render in parallel, one OpenSCAD process per CPU core.
@@ -147,6 +148,11 @@ are strings:
 }
 ```
 
+To print several sets together, turn on **One 3MF with all sets** in the GUI or
+pass `--merge` on the command line. You get `<model>_all_sets.3mf` as well, with
+each set as its own object and each color as a part of that object (see
+[Output files](#output-files)).
+
 A set can include its own `CC_COLOR_COUNT` if it has a different number of colors
 from the file's default. Sets saved from the Customizer list every parameter,
 including `CC_COLOR`. That's normal.
@@ -165,9 +171,14 @@ python chromascad_gui.py [model.scad]    # Windows
    many parameter sets each model has. **Folder…** changes the folder being
    browsed, and **File ▸ Open…** opens a model from anywhere.
 2. **Choose parameter sets** to render. They're all ticked by default.
-3. **Set options** if you want: where outputs go, whether to build the 3MF, keep
-   the STLs, use per-set subfolders, show OpenSCAD's full output, and how many
-   renders to run at once.
+3. **Set options** if you want:
+   - **Output:** where the files go. The default is next to the model.
+   - **3MF per set:** a 3MF for each parameter set.
+   - **One 3MF with all sets:** a single 3MF holding every set you rendered. It's
+     greyed out for models without parameter sets.
+   - **Keep STLs:** keep the per-color STLs once the 3MFs are built.
+   - **Per-set subfolders**, **Verbose** (OpenSCAD's full output), and **Jobs**
+     (how many renders run at once).
 4. **Click Render.** Edit the model in OpenSCAD and click **Render** again as often
    as you like. Every render re-reads the `.scad` and `.json` files, so changes and
    new sets are picked up automatically.
@@ -210,6 +221,8 @@ On Windows, use `python` instead of `python3`.
 | Write the outputs somewhere else | `python3 chromascad.py model.scad -o ~/prints` |
 | Get just the 3MF | `python3 chromascad.py model.scad --no-stl` |
 | Get just the STLs | `python3 chromascad.py model.scad --no-3mf` |
+| Also put every set in one 3MF | `python3 chromascad.py model.scad --merge` |
+| Get only the all-sets 3MF | `python3 chromascad.py model.scad --merge --no-3mf --no-stl` |
 
 **All options:**
 
@@ -219,9 +232,11 @@ On Windows, use `python` instead of `python3`.
 | `-o DIR`, `--out DIR` | Output folder. Default: next to the `.scad` file. |
 | `-c N`, `--colors N` | Use this color count instead of the one in the model or set. |
 | `-j N`, `--jobs N` | How many OpenSCAD renders to run at once. Default: one per CPU core. |
-| `--no-3mf` | Skip the combined 3MF and keep only the STLs. |
-| `--3mf` | Build the combined 3MF. This is the default unless `config.json` turns it off. |
-| `--no-stl` | Delete the per-color STLs once the 3MF is built. |
+| `--no-3mf` | Skip the 3MF for each parameter set. |
+| `--3mf` | Build a 3MF for each parameter set. This is the default unless `config.json` turns it off. |
+| `--merge` | Also build `<model>_all_sets.3mf`, with every set as its own object. Needs parameter sets. |
+| `--no-merge` | Skip the all-sets 3MF. This is the default unless `config.json` turns it on. |
+| `--no-stl` | Delete the per-color STLs once the 3MFs are built. |
 | `--subfolders` | Put each parameter set in its own folder (the default). |
 | `--flat` | Put every output in one folder. |
 | `--openscad PATH` | Use this OpenSCAD program. |
@@ -256,10 +271,13 @@ examples/
 - The number in each STL's name is its color, matching `CC_COLOR`.
 - With `--flat`, the same files go straight into the output folder.
 - A model without a JSON file produces `model_1.stl`, `model_2.stl`, and so on, plus `model.3mf`.
+- With `--merge`, `demo_all_sets.3mf` goes next to the set folders. It holds one
+  object per set (`demo small` and `demo large`), each made of one part per color.
+  The sets are laid out in a row, 10 mm apart, so they don't overlap on the plate.
 - Set names are adjusted where needed to make safe file names on every system.
 
-**In the slicer:** open the 3MF and you'll see one object made of one part per
-color, already aligned. Assign a filament to each part and slice. The parts are
+**In the slicer:** open a set's 3MF and you'll see one object made of one part per
+color, already aligned. The all-sets 3MF has one such object per set. Assign a filament to each part and slice. The parts are
 named `color_1`, `color_2`, and so on, though some slicers show the object's name
 for every part instead.
 
@@ -267,7 +285,8 @@ for every part instead.
 
 - A color that comes out empty gives a warning and is left out of the 3MF.
 - A render that fails, including a failed `assert()` in the model, is reported with
-  OpenSCAD's error message, and that set's 3MF isn't built.
+  OpenSCAD's error message. That set's 3MF isn't built, and the set is left out
+  of the all-sets 3MF.
 - OpenSCAD warnings are shown even when a render succeeds.
 
 Re-rendering an unchanged model gives a byte-for-byte identical 3MF, so version
@@ -283,7 +302,8 @@ still uses `openscad_path`.
 |---|---|
 | `openscad_path` | The OpenSCAD program to use. Leave it empty to search automatically. |
 | `separate_subfolders` | `true` gives each parameter set its own folder, like `--subfolders`. |
-| `render_combined_colors` | `true` builds the 3MF by default. |
+| `render_combined_colors` | `true` builds a 3MF for each parameter set by default. |
+| `merge_sets` | `true` also builds the all-sets 3MF by default, like `--merge`. |
 | `jobs` | Renders to run at once. `0` means one per CPU core. |
 
 When `openscad_path` is empty, ChromaSCAD looks for `openscad` or `openscad-nightly`
