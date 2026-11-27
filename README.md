@@ -12,7 +12,7 @@ combined **3MF** that loads as a single object with one part per color.
   sets, ChromaSCAD renders every set, or just the ones you pick. It can also put
   every set in one 3MF, each as its own object, ready to print together.
 - **GUI or command line.** Browse to a model and re-render with one click, or
-  script it from a terminal. Both produce identical files.
+  have it re-render every time you save in OpenSCAD. Or script it from a terminal. Both produce identical files.
 - **Fast.** Colors and sets render in parallel, one OpenSCAD process per CPU core.
 - **Nothing extra to install.** ChromaSCAD needs only Python and OpenSCAD.
 
@@ -181,11 +181,19 @@ python chromascad_gui.py [model.scad]    # Windows
      (how many renders run at once).
 4. **Click Render.** Edit the model in OpenSCAD and click **Render** again as often
    as you like. Every render re-reads the `.scad` and `.json` files, so changes and
-   new sets are picked up automatically.
+   new sets are picked up automatically. Or tick **Auto-render on save** (also in
+   the **Render** menu), and every save in OpenSCAD renders the model for you.
 5. **Click Show outputs** to open the output folder.
 
+**Auto-render on save** watches the open `.scad` file and its `.json`. When either
+is saved, ChromaSCAD waits half a second for the save to finish, then renders.
+A save made during a render starts one more render when the current one
+finishes. Files the model pulls in with `include` or `use` aren't watched, so
+after editing one of those, click **Render** yourself.
+
 **Compact view** shrinks the window to just the model name, the **Render** button,
-and a short log, which is handy beside OpenSCAD while you work. Click **Full view**
+the **Auto-render on save** checkbox, and a short log. With auto-render on, it
+makes a handy companion panel beside OpenSCAD while you work. Click **Full view**
 to go back. The GUI reopens in whichever view you used last.
 
 | Action | macOS | Windows |

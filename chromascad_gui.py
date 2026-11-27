@@ -52,6 +52,7 @@ def state_dir() -> Path:
 STATE_PATH = state_dir() / "gui_state.json"
 MAX_RECENT = 10
 POLL_FILES_MS = 1500  # how often to check the open model / JSON for edits
+SETTLE_MS = 500  # auto-render waits until a saved file has stopped changing for this long
 MOD = "Command" if MAC else "Control"
 MOD_LABEL = "⌘" if MAC else "Ctrl+"
 
@@ -175,6 +176,7 @@ class App:
         self.started = 0.0
         self.render_no = 0
         self.compact = False
+        self.pending_mtimes: tuple | None = None  # a change seen, waiting for it to settle
 
         opts = self.state.get("options", {})
         self.threemf_var = tk.BooleanVar(value=opts.get("threemf", bool(self.cfg.get("render_combined_colors", True))))
@@ -182,6 +184,7 @@ class App:
         self.keep_stl_var = tk.BooleanVar(value=opts.get("keep_stl", True))
         self.subfolders_var = tk.BooleanVar(value=opts.get("subfolders", bool(self.cfg.get("separate_subfolders", True))))
         self.verbose_var = tk.BooleanVar(value=opts.get("verbose", False))
+        self.auto_var = tk.BooleanVar(value=opts.get("auto_render", False))
         self.jobs_var = tk.StringVar(value=str(opts.get("jobs", self.cfg.get("jobs") or 0)))
         self.out_var = tk.StringVar(value=opts.get("out", ""))
 
@@ -311,6 +314,8 @@ class App:
         self.render_btn.pack(side="left", ipadx=12, ipady=4)
         self.cancel_btn = ttk.Button(act, text="Cancel", command=self.cancel, state="disabled")
         self.cancel_btn.pack(side="left", padx=(6, 0))
+        ttk.Checkbutton(act, text="Auto-render on save", variable=self.auto_var,
+                        command=self.auto_toggled).pack(side="left", padx=(12, 0))
         self.reveal_btn = ttk.Button(act, text="Show outputs", command=self.reveal, state="disabled")
         self.reveal_btn.pack(side="right")
         self.view_btn = ttk.Button(act, text="Compact view", command=self.toggle_compact)
@@ -363,6 +368,8 @@ class App:
         renderm = tk.Menu(menubar, tearoff=False)
         renderm.add_command(label="Render", accelerator=f"{MOD_LABEL}R", command=self.render)
         renderm.add_command(label="Cancel", accelerator=f"{MOD_LABEL}.", command=self.cancel)
+        renderm.add_separator()
+        renderm.add_checkbutton(label="Auto-render on Save", variable=self.auto_var, command=self.auto_toggled)
         menubar.add_cascade(label="Render", menu=renderm)
         viewm = tk.Menu(menubar, tearoff=False)
         self.compact_var = tk.BooleanVar(value=False)
@@ -479,7 +486,7 @@ class App:
         self.select_in_tree(path)
         self.clear_log()
         self.progress.configure(value=0, maximum=1)
-        self.set_status(f"Ready. Press Render ({MOD_LABEL}R).", None)
+        self.set_status(self.ready_text(), None)
         self.render_btn.configure(state="normal")
         self.reveal_btn.configure(state="normal")
 
@@ -531,13 +538,40 @@ class App:
             v.set(value)
 
     def poll_files(self) -> None:
-        """Pick up edits to the open .scad / .json (new sets, changed color counts)."""
+        """Pick up edits to the open .scad / .json (new sets, changed color counts), and
+        re-render them when auto-render is on."""
         self.root.after_cancel(self.poll_id)  # a direct call must not start a second timer
-        if self.model and not self.running and file_mtimes(self.model) != self.mtimes:
-            self.reload_model()
-            if self.tree.exists(str(self.model)):
-                self.tree.set(str(self.model), "sets", set_count_label(self.model))
-        self.poll_id = self.root.after(POLL_FILES_MS, self.poll_files)
+        delay = POLL_FILES_MS
+        current = file_mtimes(self.model) if self.model else None
+        if self.model and not self.running and current != self.mtimes:
+            if not self.auto_var.get():
+                self.pending_mtimes = None
+                self.reload_model()
+                self.update_set_count()
+            elif current != self.pending_mtimes:
+                # Saw a change: check again shortly, so a file still being written isn't rendered.
+                self.pending_mtimes = current
+                delay = SETTLE_MS
+            else:
+                self.pending_mtimes = None
+                self.mtimes = current  # one render per save, even if this one can't start
+                self.update_set_count()
+                self.render(auto=True)
+        self.poll_id = self.root.after(delay, self.poll_files)
+
+    def update_set_count(self) -> None:
+        if self.tree.exists(str(self.model)):
+            self.tree.set(str(self.model), "sets", set_count_label(self.model))
+
+    def auto_toggled(self) -> None:
+        self.pending_mtimes = None
+        if self.model and not self.running:
+            self.set_status(self.ready_text(), None)
+
+    def ready_text(self) -> str:
+        if self.auto_var.get():
+            return f"Ready. Renders each time the model is saved, or press Render ({MOD_LABEL}R)."
+        return f"Ready. Press Render ({MOD_LABEL}R)."
 
     # ------------------------------------------------------------ options --
 
@@ -608,7 +642,7 @@ class App:
             args.append("-v")
         return args
 
-    def render(self) -> None:
+    def render(self, auto: bool = False) -> None:
         if self.running or not self.model:
             return
         if not self.model.is_file():
@@ -621,7 +655,8 @@ class App:
 
         self.render_no += 1
         self.clear_log()
-        self.log(f"Render #{self.render_no}  ·  {time.strftime('%H:%M:%S')}\n", "bold")
+        why = "  ·  saved" if auto else ""
+        self.log(f"Render #{self.render_no}  ·  {time.strftime('%H:%M:%S')}{why}\n", "bold")
         shown = [Path(sys.executable).name] + args[2:]
         self.log("$ " + cs.shell_join(shown) + "\n\n", "dim")
         try:
@@ -826,6 +861,7 @@ class App:
             "keep_stl": self.keep_stl_var.get(),
             "subfolders": self.subfolders_var.get(),
             "verbose": self.verbose_var.get(),
+            "auto_render": self.auto_var.get(),
             "jobs": self.jobs_var.get(),
             "out": self.out_var.get(),
         }

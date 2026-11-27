@@ -13,8 +13,9 @@ import sys
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from helpers import FAILING_COLOR_2, THREE_COLORS, TempDirCase, needs_openscad
+from helpers import FAILING_COLOR_2, THREE_COLORS, TempDirCase, cs, needs_openscad
 
 try:
     import tkinter as tk
@@ -215,6 +216,18 @@ class RenderTests(GuiCase):
         self.assertTrue((self.tmp / "model_all_sets.3mf").is_file())
         self.assertIn("wrote model_all_sets.3mf", self.app.log_text.get("1.0", "end"))
 
+    def test_auto_render_on_save(self):
+        scad = self.model(THREE_COLORS, sets={"a": {}})
+        self.open(scad)
+        self.app.auto_var.set(True)
+        stl = self.tmp / "a" / "model_a_1.stl"
+        self.assertFalse(stl.exists())
+        scad.write_text(THREE_COLORS.replace("SIZE = 10", "SIZE = 12"), encoding="utf-8")
+        self.wait(lambda: self.app.render_no == 1 and not self.app.running, timeout=60)
+        self.assertIn("3 ok, 0 empty, 0 failed", self.app.status_label.cget("text"))
+        self.assertIn("saved", self.app.log_text.get("1.0", "2.0"))
+        self.assertEqual(max(v[0] for v in cs.read_stl(stl)[0]), 12)
+
     def test_failure_is_reported(self):
         self.open(self.model(FAILING_COLOR_2))
         status = self.render()
@@ -229,6 +242,72 @@ class RenderTests(GuiCase):
         self.app.cancel()
         self.wait(lambda: not self.app.running, timeout=20)
         self.assertIn("Cancelled", self.app.status_label.cget("text"))
+
+
+class AutoRenderTests(GuiCase):
+    """The timing rules, with the render itself replaced by a stand-in."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.scad = self.model(THREE_COLORS, sets={"a": {}})
+        self.open(self.scad)
+        self.renders = mock.patch.object(self.app, "render").start()
+        self.addCleanup(mock.patch.stopall)
+        self.stamp = time.time()
+
+    def save(self) -> None:
+        self.stamp += 10  # a clearly newer modification time, as a save would give
+        os.utime(self.scad, (self.stamp, self.stamp))
+
+    def test_off_by_default_and_saving_only_reloads(self):
+        self.assertFalse(self.app.auto_var.get())
+        self.save()
+        self.app.poll_files()
+        self.app.poll_files()
+        self.renders.assert_not_called()
+        self.assertEqual(self.app.mtimes, g.file_mtimes(self.scad))  # the change was still picked up
+
+    def test_a_save_renders_once_after_it_settles(self):
+        self.app.auto_var.set(True)
+        self.save()
+        self.app.poll_files()
+        self.renders.assert_not_called()  # first sighting: wait in case it's still being written
+        self.app.poll_files()
+        self.renders.assert_called_once_with(auto=True)
+        self.app.poll_files()
+        self.app.poll_files()
+        self.assertEqual(self.renders.call_count, 1)
+
+    def test_a_file_still_changing_waits(self):
+        self.app.auto_var.set(True)
+        self.save()
+        self.app.poll_files()
+        self.save()
+        self.app.poll_files()
+        self.renders.assert_not_called()
+        self.app.poll_files()
+        self.renders.assert_called_once_with(auto=True)
+
+    def test_a_save_during_a_render_renders_afterwards(self):
+        self.app.auto_var.set(True)
+        self.app.proc = object()  # pretend a render is running
+        try:
+            self.save()
+            self.app.poll_files()
+            self.app.poll_files()
+            self.renders.assert_not_called()
+        finally:
+            self.app.proc = None
+        self.app.poll_files()
+        self.app.poll_files()
+        self.renders.assert_called_once_with(auto=True)
+
+    def test_choice_is_remembered(self):
+        self.app.auto_var.set(True)
+        self.app.auto_toggled()
+        self.assertIn("saved", self.app.status_label.cget("text"))
+        self.reopen(self.scad)
+        self.assertTrue(self.app.auto_var.get())
 
 
 class ViewTests(GuiCase):
