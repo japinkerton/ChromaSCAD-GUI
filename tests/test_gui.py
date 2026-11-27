@@ -244,6 +244,28 @@ class RenderTests(GuiCase):
         self.assertIn("Cancelled", self.app.status_label.cget("text"))
 
 
+class LogColourTests(GuiCase):
+    def tag_of(self, line: str) -> str | None:
+        self.app.clear_log()
+        self.app.handle_line(line + "\n")
+        tags = [t for t in ("ok", "warn", "err", "dim", "bold") if self.app.log_text.tag_ranges(t)]
+        self.assertLessEqual(len(tags), 1, tags)
+        return tags[0] if tags else None
+
+    def test_only_real_errors_are_red(self):
+        self.open(None)
+        self.assertEqual(self.tag_of("       Status:     NoError"), "dim")  # OpenSCAD's all-clear
+        self.assertEqual(self.tag_of("    Top level object is a 3D object (manifold):"), "dim")
+        self.assertEqual(self.tag_of("    ERROR: Assertion 'false' failed: \"deliberate failure\""), "err")
+        self.assertEqual(self.tag_of("chromascad: error: no such file: a.scad"), "err")
+        self.assertEqual(self.tag_of("Traceback (most recent call last):"), "err")
+        self.assertEqual(self.tag_of("FileNotFoundError: [Errno 2] No such file"), "err")
+        self.assertEqual(self.tag_of("[2/6] set=a color=2 failed (0.1s)"), "err")
+        self.assertEqual(self.tag_of("    WARNING: Ignoring unknown variable 'x'"), "warn")
+        self.assertEqual(self.tag_of("[1/6] set=a color=1 ok (0.1s)"), None)
+        self.assertEqual(self.tag_of("wrote a/model_a.3mf"), "ok")
+
+
 class AutoRenderTests(GuiCase):
     """The timing rules, with the render itself replaced by a stand-in."""
 

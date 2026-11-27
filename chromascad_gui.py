@@ -59,6 +59,9 @@ MOD_LABEL = "⌘" if MAC else "Ctrl+"
 OK, WARN, ERR, DIM = "#43a047", "#fb8c00", "#e53935", "#8a8a8a"
 PROGRESS_RE = re.compile(r"^\[(\d+)/(\d+)\] .* (ok|empty|failed) \(")
 TOTAL_RE = re.compile(r"^Rendering (\d+) job")
+# Lines that really are errors: OpenSCAD's ERROR: lines, the CLI's own errors, and a Python
+# crash. Matching the bare word would also catch OpenSCAD's "Status: NoError" summary line.
+ERROR_LINE_RE = re.compile(r"^(ERROR:|chromascad: error:|Traceback \(|[A-Za-z_.]*(Error|Exception): )")
 DUMMY = "dummy:"
 
 
@@ -714,8 +717,10 @@ class App:
             tag = "warn"
         elif line.startswith("wrote "):
             tag = "ok"
-        elif "error" in line.lower():
+        elif ERROR_LINE_RE.match(line.strip()):
             tag = "err"
+        elif line.strip().startswith("WARNING:"):
+            tag = "warn"
         elif line.startswith("Done in"):
             tag = "bold"
         elif line.startswith("    "):
