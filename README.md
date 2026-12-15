@@ -4,6 +4,10 @@ Design a multi-color or multi-material print in a single OpenSCAD file, and let
 ChromaSCAD turn it into files your slicer understands: one STL per color, plus a
 combined **3MF** that loads as a single object with one part per color.
 
+| Your model in OpenSCAD | ChromaSCAD splits it by color and previews the result |
+|---|---|
+| ![The demo badge in OpenSCAD: a red base, a blue disc, and yellow "LG" lettering](docs/images/openscad-model.png) | ![ChromaSCAD after rendering the demo, with the log and a preview of the large badge](docs/images/chromascad-preview.png) |
+
 - **One file, many colors.** Mark each color's geometry with a simple `if` block.
   OpenSCAD's preview still shows the whole model in color.
 - **Ready to slice.** The 3MF opens in PrusaSlicer, OrcaSlicer, and Bambu Studio as
