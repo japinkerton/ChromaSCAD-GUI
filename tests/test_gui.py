@@ -10,12 +10,13 @@ from __future__ import annotations
 import json
 import os
 import sys
+import threading
 import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from helpers import FAILING_COLOR_2, THREE_COLORS, TempDirCase, cs, needs_openscad
+from helpers import FAILING_COLOR_2, THREE_COLORS, TempDirCase, cs, cube_stl, needs_openscad
 
 try:
     import tkinter as tk
@@ -352,6 +353,138 @@ class ViewTests(GuiCase):
         state = json.loads(g.STATE_PATH.read_text(encoding="utf-8"))
         self.assertTrue(state["compact"])
         self.assertNotIn("1x1", state.get("geometry", ""))
+
+
+def reddish(rgb) -> bool:
+    return rgb[0] > 1.5 * rgb[1] and rgb[0] > 1.5 * rgb[2]
+
+
+@unittest.skipUnless(HAVE_TK, "Tk or a display is not available")
+class PreviewPaneTests(GuiCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.root = tk.Tk()
+        self.root.geometry("420x320")
+        self.pane = g.PreviewPane(self.root, self.root)
+        self.pane.pack(fill="both", expand=True)
+        self.pump(0.2)
+
+    def tearDown(self) -> None:
+        self.root.destroy()
+        self.root = None
+        super().tearDown()
+
+    def plans(self, names=("default",), colors=(1, 2, 3)) -> list:
+        scad = self.model(THREE_COLORS)
+        plans = cs.plan(scad, "openscad", scad.with_suffix(".json"), {n: {} for n in names},
+                        self.tmp / "out", True, 3)
+        for plan in plans:
+            for job in plan.jobs:
+                if job.color in colors:
+                    cube_stl(job.stl, (0, 0, 2 * job.color), 12 / job.color)
+        return plans
+
+    def settled(self) -> None:
+        self.wait(lambda: self.pane.shown_generation == self.pane.generation, timeout=10)
+
+    def test_show_draws_a_picture(self):
+        self.pane.show(self.plans())
+        self.settled()
+        self.assertIsNotNone(self.pane.picture)
+        self.assertEqual(self.pane.picture.width, self.pane.canvas.winfo_width())
+        self.assertEqual(sorted(self.pane.swatches), [1, 2, 3])
+
+    def test_nothing_rendered_message(self):
+        self.pane.show(self.plans(colors=()))
+        self.settled()
+        self.assertIsNone(self.pane.picture)
+        self.assertEqual(self.pane.note_var.get(), "Nothing rendered yet.")
+
+    def test_picker_lists_rendered_sets_and_keeps_choice(self):
+        self.pane.show(self.plans(("a", "b")))
+        self.settled()
+        self.assertEqual(self.pane.set_names, ["a", "b"])
+        self.assertTrue(self.pane.picker.winfo_ismapped())
+        self.pane.picker.set("b")
+        self.pane.picker.event_generate("<<ComboboxSelected>>")
+        self.settled()
+        self.pane.show(self.plans(("a", "b", "c")))
+        self.settled()
+        self.assertEqual(self.pane.set_names, ["a", "b", "c"])
+        self.assertEqual(self.pane.picker.get(), "b")
+        self.pane.show(self.plans(("a",)))
+        self.settled()
+        self.assertEqual(self.pane.picker.get(), "a")
+        self.assertFalse(self.pane.picker.winfo_ismapped())  # one set: no picker
+
+    def test_swatch_click_hides_part(self):
+        self.pane.show(self.plans())
+        self.settled()
+        pic = self.pane.picture
+        self.assertTrue(any(reddish(pv_pixel(pic, x, y)) for x, y in sample(pic)))
+        self.pane.swatches[1].event_generate("<Button-1>", x=5, y=5)
+        self.settled()
+        self.assertEqual(self.pane.hidden, {1})
+        pic = self.pane.picture
+        self.assertFalse(any(reddish(pv_pixel(pic, x, y)) for x, y in sample(pic)))
+
+    def test_empty_color_swatch_is_crossed_out_and_inert(self):
+        self.pane.show(self.plans(colors=(1, 3)))
+        self.settled()
+        self.assertIn(2, self.pane.swatches)
+        self.pane.swatches[2].event_generate("<Button-1>", x=5, y=5)
+        self.pump(0.1)
+        self.assertEqual(self.pane.hidden, set())
+
+    def test_stale_result_is_dropped(self):
+        real, calls, made = g.pv.render, [], {}
+        lock = threading.Lock()
+        def slow_first(parts, *args, **kw):
+            with lock:
+                calls.append(parts)
+                n = len(calls)
+            if n == 1:
+                time.sleep(0.4)
+            made[n] = real(parts, *args, **kw)
+            return made[n]
+        with mock.patch.object(g.pv, "render", slow_first):
+            self.pane.show(self.plans(("a",), colors=(1,)))
+            self.pane.show(self.plans(("b",), colors=(2,)))
+            self.settled()
+            self.pump(0.6)  # let the slow first render finish too
+        self.assertIn(1, made)  # the slow first render did finish...
+        self.assertIsNot(self.pane.picture, made[1])  # ...but was never shown
+        self.assertEqual(sorted(self.pane.swatches), [1, 2, 3])
+        pic = self.pane.picture
+        self.assertFalse(any(reddish(pv_pixel(pic, x, y)) for x, y in sample(pic)))  # set b has no red part
+
+    def test_tiny_pane_skips_render(self):
+        self.root.geometry("30x30")
+        self.pump(0.3)
+        with mock.patch.object(g.pv, "render") as render:
+            self.pane.show(self.plans())
+            self.pump(0.5)
+        render.assert_not_called()
+
+    def test_mark_stale_and_clear(self):
+        self.pane.show(self.plans())
+        self.settled()
+        self.pane.mark_stale()
+        self.assertIn("from previous render", self.pane.note_var.get())
+        self.assertIsNotNone(self.pane.picture)
+        self.pane.clear()
+        self.assertEqual(self.pane.note_var.get(), "Nothing rendered yet.")
+        self.assertIsNone(self.pane.picture)
+        self.assertEqual(self.pane.set_names, [])
+        self.assertEqual(self.pane.swatches, {})
+
+
+def pv_pixel(pic, x, y):
+    return g.pv.pixel(pic, x, y)
+
+
+def sample(pic):
+    return [(x, y) for y in range(0, pic.height, 3) for x in range(0, pic.width, 3)]
 
 
 if __name__ == "__main__":

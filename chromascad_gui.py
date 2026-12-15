@@ -32,6 +32,7 @@ except ImportError:
              "(Debian/Ubuntu) or python3-tkinter (Fedora); the command line tool works without it.")
 
 import chromascad as cs
+import chromascad_preview as pv
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 CLI = SCRIPT_DIR / "chromascad.py"
@@ -153,6 +154,202 @@ def file_mtimes(scad: Path) -> tuple:
         except OSError:
             out.append(None)
     return tuple(out)
+
+
+# --------------------------------------------------------------------------- #
+# Preview
+# --------------------------------------------------------------------------- #
+
+class PreviewPane(ttk.Frame):
+    """A still picture of the last render's output for one parameter set, with a
+    set picker and a swatch per color that hides or shows that part."""
+
+    MIN_SIZE = 40  # below this many pixels either way, don't draw
+    RESIZE_MS = 200
+    NOTHING = "Nothing rendered yet."
+
+    def __init__(self, master: tk.Misc, root: tk.Misc):
+        super().__init__(master)
+        self.root = root
+        self.plans: dict[str, cs.SetPlan] = {}
+        self.set_names: list[str] = []
+        self.cache: dict[str, dict] = {}  # set name -> parts, for this render
+        self.hidden: set[int] = set()
+        self.picture: pv.Picture | None = None
+        self.generation = 0  # bumped for every redraw; older results are dropped
+        self.shown_generation = 0
+        self.stale = False
+        self.results: queue.Queue = queue.Queue()
+        self.draining = False
+        self.resize_id: str | None = None
+        self.drain_id: str | None = None
+        self.requested_size: tuple[int, int] | None = None  # of the newest picture asked for
+        self.image: tk.PhotoImage | None = None
+        self.swatches: dict[int, tk.Canvas] = {}
+
+        head = ttk.Frame(self)
+        head.pack(fill="x")
+        self.picker = ttk.Combobox(head, state="readonly", width=16)
+        self.picker.bind("<<ComboboxSelected>>", lambda e: self.redraw())
+        self.note_var = tk.StringVar(value=self.NOTHING)
+        ttk.Label(head, textvariable=self.note_var, foreground=DIM, anchor="e").pack(
+            side="right", fill="x", expand=True)
+        self.canvas = tk.Canvas(self, background="#%02x%02x%02x" % pv.BACKGROUND, highlightthickness=1,
+                                highlightbackground="#c8c8c8", width=240, height=180)
+        self.canvas.pack(fill="both", expand=True, pady=(4, 0))
+        self.canvas.bind("<Configure>", self.on_resize)
+        self.swatch_row = ttk.Frame(self, height=20)
+        self.swatch_row.pack_propagate(False)  # a fixed height, so swatches appearing don't resize the canvas
+        self.swatch_row.pack(fill="x", pady=(4, 0))
+
+    # ------------------------------------------------------ called by App --
+
+    def show(self, plans: list[cs.SetPlan]) -> None:
+        """A new render finished: preview its sets, keeping the chosen set by name."""
+        self.plans = {p.name: p for p in plans}
+        self.set_names = list(self.plans)
+        self.cache = {}
+        self.stale = False
+        current = self.picker.get()
+        self.picker.configure(values=self.set_names)
+        self.picker.set(current if current in self.plans else (self.set_names[0] if self.set_names else ""))
+        if len(self.set_names) > 1:
+            self.picker.pack(side="left")
+        else:
+            self.picker.pack_forget()
+        self.redraw()
+
+    def mark_stale(self) -> None:
+        self.stale = True
+        self.update_note()
+
+    def clear(self) -> None:
+        self.generation += 1
+        self.shown_generation = self.generation
+        self.plans, self.set_names, self.cache = {}, [], {}
+        self.picture = self.image = None
+        self.stale = False
+        self.picker.set("")
+        self.picker.configure(values=[])
+        self.picker.pack_forget()
+        self.canvas.delete("all")
+        self.build_swatches({})
+        self.note_var.set(self.NOTHING)
+
+    # ----------------------------------------------------------- drawing --
+
+    def redraw(self) -> None:
+        self.generation += 1
+        name = self.picker.get()
+        plan = self.plans.get(name)
+        width, height = self.canvas.winfo_width(), self.canvas.winfo_height()
+        self.requested_size = (width, height)
+        if plan is None or width < self.MIN_SIZE or height < self.MIN_SIZE:
+            self.shown_generation = self.generation
+            return
+        gen, hidden, cached = self.generation, set(self.hidden), self.cache.get(name)
+
+        def work() -> None:
+            try:
+                parts = cached if cached is not None else pv.load_parts(plan)
+                pic = pv.render(parts, hidden, width, height) if parts else None
+                self.results.put((gen, name, parts, pic, None))
+            except Exception as e:  # a broken file must not break the pane
+                self.results.put((gen, name, {}, None, e))
+
+        threading.Thread(target=work, daemon=True).start()
+        if not self.draining:
+            self.draining = True
+            self.drain_id = self.root.after(50, self.drain)
+
+    def drain(self) -> None:
+        try:
+            while True:
+                gen, name, parts, pic, error = self.results.get_nowait()
+                if gen == self.generation:
+                    self.display(name, parts, pic, error)
+        except queue.Empty:
+            pass
+        if self.shown_generation != self.generation:
+            self.drain_id = self.root.after(50, self.drain)
+        else:
+            self.draining, self.drain_id = False, None
+
+    def display(self, name: str, parts: dict, pic: pv.Picture | None, error: Exception | None) -> None:
+        self.shown_generation = self.generation
+        self.cache[name] = parts
+        if set(parts) != set(self.swatches):
+            self.build_swatches(parts)
+        else:
+            for color in parts:
+                self.paint_swatch(color, parts[color] is None)
+        self.picture = pic
+        self.canvas.delete("all")
+        if pic is None:
+            self.image = None
+            self.note_var.set(f"Couldn't read the output: {error}" if error else self.NOTHING)
+            return
+        self.image = tk.PhotoImage(data=pic.ppm, format="ppm")
+        self.canvas.create_image(self.canvas.winfo_width() // 2, self.canvas.winfo_height() // 2,
+                                 image=self.image)
+        self.update_note()
+
+    def update_note(self) -> None:
+        if self.picture is None:
+            return
+        bits = (["simplified"] if self.picture.simplified else []) + (["from previous render"] if self.stale else [])
+        self.note_var.set("  ·  ".join(bits))
+
+    def on_resize(self, _event) -> None:
+        if self.resize_id:
+            self.root.after_cancel(self.resize_id)
+        self.resize_id = self.root.after(self.RESIZE_MS, self.resized)
+
+    def resized(self) -> None:
+        self.resize_id = None
+        if self.plans and (self.canvas.winfo_width(), self.canvas.winfo_height()) != self.requested_size:
+            self.redraw()
+
+    def destroy(self) -> None:
+        for after_id in (self.resize_id, self.drain_id):
+            if after_id:
+                self.root.after_cancel(after_id)
+        super().destroy()
+
+    # ---------------------------------------------------------- swatches --
+
+    def build_swatches(self, parts: dict) -> None:
+        for w in self.swatch_row.winfo_children():
+            w.destroy()
+        self.swatches = {}
+        for color in sorted(parts):
+            sw = tk.Canvas(self.swatch_row, width=14, height=14, highlightthickness=0, cursor="hand2")
+            sw.pack(side="left", padx=(0 if not self.swatches else 8, 3))
+            sw.bind("<Button-1>", lambda e, c=color: self.toggle(c))
+            ttk.Label(self.swatch_row, text=str(color), foreground=DIM).pack(side="left")
+            self.swatches[color] = sw
+            self.paint_swatch(color, parts[color] is None)
+
+    def paint_swatch(self, color: int, empty: bool) -> None:
+        sw = self.swatches[color]
+        sw.delete("all")
+        fill = cs.PALETTE[(color - 1) % len(cs.PALETTE)]
+        if empty:
+            sw.create_rectangle(1, 1, 13, 13, outline="#9e9e9e", fill="#dddddd")
+            sw.create_line(3, 3, 12, 12, fill="#9e9e9e")
+            sw.create_line(12, 3, 3, 12, fill="#9e9e9e")
+            sw.configure(cursor="")
+        elif color in self.hidden:
+            sw.create_rectangle(2, 2, 13, 13, outline=fill, width=2)
+        else:
+            sw.create_rectangle(1, 1, 13, 13, outline="#555555", fill=fill)
+
+    def toggle(self, color: int) -> None:
+        if self.cache.get(self.picker.get(), {}).get(color) is None:
+            return  # an empty color has nothing to hide
+        self.hidden ^= {color}
+        self.paint_swatch(color, False)
+        self.redraw()
 
 
 # --------------------------------------------------------------------------- #
