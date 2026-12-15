@@ -185,6 +185,21 @@ python chromascad_gui.py [model.scad]    # Windows
    the **Render** menu), and every save in OpenSCAD renders the model for you.
 5. **Click Show outputs** to open the output folder.
 
+**Preview** shows a still picture of what was just rendered, next to the log, so
+you can check the output before opening it in a slicer. It draws the files the
+render wrote, one part per color, from a fixed view above and to the front right.
+The colors are the ones each part gets in the 3MF (color 1 red, 2 blue, 3 yellow,
+and so on), not the colors in your model. A few things to know:
+
+- With more than one parameter set, pick which set to show from the list above
+  the picture.
+- Click a color's swatch under the picture to hide that part, and again to show
+  it. A crossed-out swatch means that color came out empty.
+- If a render fails or you cancel it, the last picture stays up, marked *from
+  previous render*.
+- Very detailed models are drawn from a simplified copy of the mesh, marked
+  *simplified*. The output files themselves are never changed.
+
 **Auto-render on save** watches the open `.scad` file and its `.json`. When either
 is saved, ChromaSCAD waits half a second for the save to finish, then renders.
 A save made during a render starts one more render when the current one
@@ -192,7 +207,7 @@ finishes. Files the model pulls in with `include` or `use` aren't watched, so
 after editing one of those, click **Render** yourself.
 
 **Compact view** shrinks the window to just the model name, the **Render** button,
-the **Auto-render on save** checkbox, and a short log. With auto-render on, it
+the **Auto-render on save** checkbox, a short log, and the preview. With auto-render on, it
 makes a handy companion panel beside OpenSCAD while you work. Click **Full view**
 to go back. The GUI reopens in whichever view you used last.
 

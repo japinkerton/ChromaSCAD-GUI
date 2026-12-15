@@ -479,6 +479,79 @@ class PreviewPaneTests(GuiCase):
         self.assertEqual(self.pane.swatches, {})
 
 
+class AppPreviewTests(GuiCase):
+    def open_shown(self, scad: Path) -> "g.App":
+        self.open(scad)
+        self.root.deiconify()  # a withdrawn window has no size to draw into
+        self.pump(0.3)
+        return self.app
+
+    def picture_after_render(self):
+        self.render()
+        self.wait(lambda: self.app.preview.shown_generation == self.app.preview.generation, timeout=20)
+        return self.app.preview.picture
+
+    def test_opening_another_model_clears_preview(self):
+        scad = self.model(THREE_COLORS, sets={"a": {}})
+        app = self.open_shown(scad)
+        plans = cs.plan(scad, "openscad", scad.with_suffix(".json"), {"a": {}}, self.tmp, True, 3)
+        cube_stl(plans[0].jobs[0].stl, (0, 0, 0), 10)
+        app.preview.show(plans)
+        self.wait(lambda: app.preview.picture is not None, timeout=10)
+        app.open_model(scad)  # the same model again keeps it
+        self.assertIsNotNone(app.preview.picture)
+        app.open_model(self.model(THREE_COLORS, name="other.scad"))
+        self.assertIsNone(app.preview.picture)
+        self.assertEqual(app.preview.note_var.get(), "Nothing rendered yet.")
+
+    @needs_openscad
+    def test_preview_after_render(self):
+        self.open_shown(self.model(THREE_COLORS, sets={"small": {}, "large": {"SIZE": "20"}}))
+        self.assertIsNotNone(self.picture_after_render())
+        self.assertEqual(self.app.preview.set_names, ["small", "large"])
+        self.assertEqual(sorted(self.app.preview.swatches), [1, 2, 3])
+
+    @needs_openscad
+    def test_failed_render_marks_preview_stale(self):
+        scad = self.model(THREE_COLORS)
+        self.open_shown(scad)
+        before = self.picture_after_render()
+        self.assertIsNotNone(before)
+        scad.write_text(FAILING_COLOR_2, encoding="utf-8")
+        self.render()
+        self.pump(0.3)
+        self.assertIs(self.app.preview.picture, before)
+        self.assertIn("from previous render", self.app.preview.note_var.get())
+
+    @needs_openscad
+    def test_preview_finds_flat_output_with_odd_set_name(self):
+        self.open_shown(self.model(THREE_COLORS, sets={"a/b": {}}))
+        self.app.subfolders_var.set(False)
+        self.assertIsNotNone(self.picture_after_render())
+
+    @needs_openscad
+    def test_preview_without_kept_stls(self):
+        self.open_shown(self.model(THREE_COLORS, sets={"a": {}}))
+        self.app.keep_stl_var.set(False)
+        self.assertIsNotNone(self.picture_after_render())
+        self.assertFalse(any(self.tmp.rglob("*.stl")))
+
+    def test_compact_view_keeps_preview(self):
+        self.open_shown(self.model(THREE_COLORS))
+        self.app.set_compact(True)
+        self.pump(0.2)
+        self.assertTrue(self.app.preview.winfo_ismapped())
+
+    def test_swatches_fit_in_compact_view(self):
+        self.open_shown(self.model(THREE_COLORS))
+        self.app.set_compact(True)
+        self.pump(0.3)
+        pane, row = self.app.preview, self.app.preview.swatch_row
+        self.assertGreaterEqual(row.winfo_height(), 20)
+        self.assertLessEqual(row.winfo_rooty() + row.winfo_height(), pane.winfo_rooty() + pane.winfo_height())
+        self.assertGreater(pane.canvas.winfo_height(), 40)
+
+
 def pv_pixel(pic, x, y):
     return g.pv.pixel(pic, x, y)
 

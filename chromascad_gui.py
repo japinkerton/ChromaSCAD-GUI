@@ -196,11 +196,11 @@ class PreviewPane(ttk.Frame):
             side="right", fill="x", expand=True)
         self.canvas = tk.Canvas(self, background="#%02x%02x%02x" % pv.BACKGROUND, highlightthickness=1,
                                 highlightbackground="#c8c8c8", width=240, height=180)
-        self.canvas.pack(fill="both", expand=True, pady=(4, 0))
-        self.canvas.bind("<Configure>", self.on_resize)
         self.swatch_row = ttk.Frame(self, height=20)
         self.swatch_row.pack_propagate(False)  # a fixed height, so swatches appearing don't resize the canvas
-        self.swatch_row.pack(fill="x", pady=(4, 0))
+        self.swatch_row.pack(side="bottom", fill="x", pady=(4, 0))  # packed first: the canvas gives up space, not it
+        self.canvas.pack(fill="both", expand=True, pady=(4, 0))
+        self.canvas.bind("<Configure>", self.on_resize)
 
     # ------------------------------------------------------ called by App --
 
@@ -367,6 +367,7 @@ class App:
             self.cfg, cfg_error = dict(cs.DEFAULT_CONFIG), str(e)
 
         self.model: Path | None = None
+        self.last_plans: list[cs.SetPlan] = []
         self.has_json = False
         self.set_vars: dict[str, tk.BooleanVar] = {}
         self.mtimes: tuple | None = None
@@ -528,9 +529,13 @@ class App:
         self.status_label = ttk.Label(right, text="", anchor="w")
         self.status_label.pack(fill="x", pady=(4, 0))
 
-        lf = ttk.Frame(right)
-        lf.pack(fill="both", expand=True, pady=(6, 0))
-        self.log_text = tk.Text(lf, wrap="none", font="TkFixedFont", height=12,
+        lower = ttk.PanedWindow(right, orient="horizontal")  # log beside the preview
+        lower.pack(fill="both", expand=True, pady=(6, 0))
+        lf = ttk.Frame(lower)
+        lower.add(lf, weight=3)
+        self.preview = PreviewPane(lower, self.root)
+        lower.add(self.preview, weight=2)
+        self.log_text = tk.Text(lf, wrap="none", font="TkFixedFont", height=12, width=40,
                                 state="disabled", borderwidth=1, relief="solid")
         lsb = ttk.Scrollbar(lf, orient="vertical", command=self.log_text.yview)
         self.log_text.configure(yscrollcommand=lsb.set)
@@ -673,6 +678,7 @@ class App:
         path = path.expanduser().resolve()
         if path != self.model:
             self.set_vars = {}
+            self.preview.clear()
         self.model = path
         recent = [str(path)] + [p for p in self.state.get("recent", []) if p != str(path)]
         self.state["recent"] = recent[:MAX_RECENT]
@@ -853,6 +859,7 @@ class App:
         if args is None:
             return
 
+        self.last_plans = self.preview_plans()
         self.render_no += 1
         self.clear_log()
         why = "  ·  saved" if auto else ""
@@ -944,6 +951,22 @@ class App:
         else:
             self.set_status(f"✗ ChromaSCAD stopped with exit code {code}  (see log)", ERR)
         self.log(f"\n[exit {code}]\n", "dim")
+        if code == 0 and not self.cancelled:
+            self.preview.show(self.last_plans)
+        else:
+            self.preview.mark_stale()
+
+    def preview_plans(self) -> list[cs.SetPlan]:
+        """The sets this render will produce and where their files go, worked out
+        exactly as the command line does, so the preview finds the same files."""
+        try:
+            json_path, sets = cs.load_param_sets(self.model)
+            if json_path:
+                sets = {n: p for n, p in sets.items() if n in self.set_vars and self.set_vars[n].get()}
+            return cs.plan(self.model, "openscad", json_path, sets, self.out_root(),
+                           self.subfolders_var.get(), None)
+        except (cs.ChromaError, OSError):
+            return []
 
     def last_line_starting(self, prefix: str) -> str | None:
         text = self.log_text.get("1.0", "end").splitlines()
