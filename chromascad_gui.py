@@ -179,6 +179,7 @@ class PreviewPane(ttk.Frame):
         self.generation = 0  # bumped for every redraw; older results are dropped
         self.shown_generation = 0
         self.stale = False
+        self.since: float | None = None  # files older than this predate the render
         self.results: queue.Queue = queue.Queue()
         self.draining = False
         self.resize_id: str | None = None
@@ -201,11 +202,14 @@ class PreviewPane(ttk.Frame):
         self.swatch_row.pack(side="bottom", fill="x", pady=(4, 0))  # packed first: the canvas gives up space, not it
         self.canvas.pack(fill="both", expand=True, pady=(4, 0))
         self.canvas.bind("<Configure>", self.on_resize)
+        self.canvas.bind("<Map>", self.on_resize)  # shown again at its old size: no <Configure> comes
 
     # ------------------------------------------------------ called by App --
 
-    def show(self, plans: list[cs.SetPlan]) -> None:
-        """A new render finished: preview its sets, keeping the chosen set by name."""
+    def show(self, plans: list[cs.SetPlan], since: float | None = None) -> None:
+        """A new render finished: preview its sets, keeping the chosen set by name.
+        since is when the render started; older files aren't its output."""
+        self.since = since
         self.plans = {p.name: p for p in plans}
         self.set_names = list(self.plans)
         self.cache = {}
@@ -227,6 +231,7 @@ class PreviewPane(ttk.Frame):
         self.generation += 1
         self.shown_generation = self.generation
         self.plans, self.set_names, self.cache = {}, [], {}
+        self.hidden = set()
         self.picture = self.image = None
         self.stale = False
         self.picker.set("")
@@ -248,12 +253,15 @@ class PreviewPane(ttk.Frame):
         self.requested_size = (width, height)
         if plan is None or width < self.MIN_SIZE or height < self.MIN_SIZE:
             self.shown_generation = self.generation
+            if plan is not None:  # no room now; drop the old picture so it can't pass for this one
+                self.canvas.delete("all")
+                self.picture = self.image = None
             return
-        gen, hidden, cached = self.generation, set(self.hidden), self.cache.get(name)
+        gen, hidden, cached, since = self.generation, set(self.hidden), self.cache.get(name), self.since
 
         def work() -> None:
             try:
-                parts = cached if cached is not None else pv.load_parts(plan)
+                parts = cached if cached is not None else pv.load_parts(plan, since)
                 pic = pv.render(parts, hidden, width, height) if parts else None
                 self.results.put((gen, name, parts, pic, None))
             except Exception as e:  # a broken file must not break the pane
@@ -279,7 +287,8 @@ class PreviewPane(ttk.Frame):
 
     def display(self, name: str, parts: dict, pic: pv.Picture | None, error: Exception | None) -> None:
         self.shown_generation = self.generation
-        self.cache[name] = parts
+        if error is None:  # a failed read is tried again next time
+            self.cache[name] = parts
         if set(parts) != set(self.swatches):
             self.build_swatches(parts)
         else:
@@ -370,6 +379,7 @@ class App:
 
         self.model: Path | None = None
         self.last_plans: list[cs.SetPlan] = []
+        self.render_since: float | None = None
         self.has_json = False
         self.set_vars: dict[str, tk.BooleanVar] = {}
         self.mtimes: tuple | None = None
@@ -862,6 +872,7 @@ class App:
             return
 
         self.last_plans = self.preview_plans()
+        self.render_since = time.time()
         self.render_no += 1
         self.clear_log()
         why = "  ·  saved" if auto else ""
@@ -954,7 +965,7 @@ class App:
             self.set_status(f"✗ ChromaSCAD stopped with exit code {code}  (see log)", ERR)
         self.log(f"\n[exit {code}]\n", "dim")
         if code == 0 and not self.cancelled:
-            self.preview.show(self.last_plans)
+            self.preview.show(self.last_plans, self.render_since)
         else:
             self.preview.mark_stale()
 

@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+import os
+import time
 import unittest
 
 from helpers import TempDirCase, cs, cube_stl
@@ -38,6 +40,18 @@ class LoadPartsTests(TempDirCase):
         self.assertIsNone(parts[2])
         self.assertEqual(len(parts[1][1]), 12)
         self.assertEqual(len(parts[1][0]), 8)
+
+    def test_files_older_than_the_render_are_ignored(self):
+        plan = self.plan()
+        s1 = cube_stl(plan.jobs[0].stl, (0, 0, 0), 10)
+        cs.write_3mf(plan.threemf, [(1, s1)], "m")
+        old = time.time() - 60
+        for f in (s1, plan.threemf):
+            os.utime(f, (old, old))
+        self.assertEqual(pv.load_parts(plan, since=time.time() - 5), {})
+        s1.unlink()  # only the old 3MF left
+        self.assertEqual(pv.load_parts(plan, since=time.time() - 5), {})
+        self.assertEqual(set(pv.load_parts(plan)), {1, 2, 3})  # no cut-off: anything goes
 
     def test_nothing_rendered(self):
         self.assertEqual(pv.load_parts(self.plan()), {})
@@ -112,6 +126,13 @@ class RenderTests(unittest.TestCase):
         self.assertLessEqual(len(small[1]), 2000)
         self.assertGreater(len(small[1]), 0)
         self.assertTrue(pv.render({1: mesh}, set(), 60, 60, budget=2000).simplified)
+
+    def test_small_part_survives_simplification(self):
+        big, small = grid(100), cube((45, 45, 0), 10)
+        pic = pv.render({1: big, 2: small}, set(), 120, 120, budget=2000)
+        self.assertTrue(pic.simplified)
+        pixels = [pv.pixel(pic, x, y) for y in range(pic.height) for x in range(pic.width)]
+        self.assertTrue(any(hue(p) == 2 and p != pv.BACKGROUND for p in pixels))
 
     def test_nearer_part_wins(self):
         # The camera looks from front-right above, i.e. from (+x, -y, +z).

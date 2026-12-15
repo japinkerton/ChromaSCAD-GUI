@@ -56,14 +56,18 @@ def read_3mf_parts(path: Path) -> dict[int, cs.Mesh]:
     return parts
 
 
-def load_parts(plan: cs.SetPlan) -> dict[int, cs.Mesh | None]:
+def load_parts(plan: cs.SetPlan, since: float | None = None) -> dict[int, cs.Mesh | None]:
     """A mesh for every color 1..plan.colors (None where a color has no geometry),
     read from the set's STLs, or from its 3MF when no STLs were kept. {} when
-    nothing has been rendered."""
+    nothing has been rendered. With since (a time.time() value), files older than
+    that are left over from an earlier render and are ignored."""
+    def fresh(path: Path) -> bool:
+        return path.is_file() and (since is None or path.stat().st_mtime >= since)
+
     stls = {job.color: job.stl for job in plan.jobs}
-    if any(p.is_file() for p in stls.values()):
-        found = {c: cs.read_stl(p) for c, p in stls.items() if p.is_file() and p.stat().st_size}
-    elif plan.threemf.is_file():
+    if any(fresh(p) for p in stls.values()):
+        found = {c: cs.read_stl(p) for c, p in stls.items() if fresh(p) and p.stat().st_size}
+    elif fresh(plan.threemf):
         found = read_3mf_parts(plan.threemf)
     else:
         return {}
@@ -135,6 +139,21 @@ def simplify(mesh: cs.Mesh, budget: int) -> cs.Mesh:
         cell *= 2
 
 
+def _share_budget(parts: dict[int, cs.Mesh], budget: int) -> dict[int, cs.Mesh]:
+    """Simplify only the parts that need it: smallest first, each part takes an even
+    share of what's left, and parts within their share are kept whole. A small
+    part beside a huge one is therefore never simplified away."""
+    out: dict[int, cs.Mesh] = {}
+    left = budget
+    order = sorted(parts, key=lambda c: len(parts[c][1]))
+    for i, c in enumerate(order):
+        share = max(1, left // (len(order) - i))
+        mesh = parts[c] if len(parts[c][1]) <= share else simplify(parts[c], share)
+        out[c] = mesh
+        left = max(0, left - len(mesh[1]))
+    return out
+
+
 def render(parts: dict[int, cs.Mesh | None], hidden: set[int], width: int, height: int,
            budget: int = MAX_TRIANGLES) -> Picture:
     """Draw the visible parts, shaded in their palette colors, from the fixed 3/4 view."""
@@ -142,7 +161,7 @@ def render(parts: dict[int, cs.Mesh | None], hidden: set[int], width: int, heigh
     total = sum(len(m[1]) for m in visible.values())
     simplified = total > budget
     if simplified:
-        visible = {c: simplify(m, max(1, budget * len(m[1]) // total)) for c, m in visible.items()}
+        visible = _share_budget(visible, budget)
 
     rx, ry, rz = RIGHT
     ux, uy, uz = UP

@@ -466,6 +466,44 @@ class PreviewPaneTests(GuiCase):
             self.pump(0.5)
         render.assert_not_called()
 
+    def test_picture_is_redrawn_after_being_squeezed_out(self):
+        self.pane.show(self.plans(("a",), colors=(1,)))
+        self.settled()
+        self.root.geometry("200x30")
+        self.pump(0.4)
+        self.pane.show(self.plans(("b",), colors=(2,)))
+        self.pump(0.4)
+        self.root.geometry("420x320")
+        self.pump(0.5)
+        self.settled()
+        pic = self.pane.picture
+        self.assertIsNotNone(pic)
+        self.assertFalse(any(reddish(pv_pixel(pic, x, y)) for x, y in sample(pic)))  # b has no red part
+
+    def test_read_error_is_retried(self):
+        real, calls = g.pv.load_parts, []
+        def flaky(plan, *args, **kw):
+            calls.append(plan)
+            if len(calls) == 1:
+                raise OSError("file busy")
+            return real(plan, *args, **kw)
+        with mock.patch.object(g.pv, "load_parts", flaky):
+            self.pane.show(self.plans())
+            self.settled()
+            self.assertIn("file busy", self.pane.note_var.get())
+            self.pane.redraw()
+            self.settled()
+        self.assertEqual(len(calls), 2)
+        self.assertIsNotNone(self.pane.picture)
+
+    def test_clear_shows_every_color_again(self):
+        self.pane.show(self.plans())
+        self.settled()
+        self.pane.toggle(1)
+        self.assertEqual(self.pane.hidden, {1})
+        self.pane.clear()
+        self.assertEqual(self.pane.hidden, set())
+
     def test_mark_stale_and_clear(self):
         self.pane.show(self.plans())
         self.settled()
@@ -522,6 +560,16 @@ class AppPreviewTests(GuiCase):
         self.pump(0.3)
         self.assertIs(self.app.preview.picture, before)
         self.assertIn("from previous render", self.app.preview.note_var.get())
+
+    @needs_openscad
+    def test_old_output_is_not_shown_as_new(self):
+        scad = self.model(THREE_COLORS, sets={"a": {}})
+        self.open_shown(scad)
+        self.app.keep_stl_var.set(False)
+        self.assertIsNotNone(self.picture_after_render())
+        scad.write_text("CC_COLOR_COUNT = 3;\nCC_COLOR = 0;\n", encoding="utf-8")  # every color empty
+        self.assertIsNone(self.picture_after_render())
+        self.assertEqual(self.app.preview.note_var.get(), "Nothing rendered yet.")
 
     @needs_openscad
     def test_preview_finds_flat_output_with_odd_set_name(self):
