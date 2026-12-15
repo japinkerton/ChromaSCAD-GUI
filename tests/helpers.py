@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import struct
 import subprocess
 import sys
 import tempfile
@@ -101,3 +102,29 @@ def read_3mf(path: Path) -> ElementTree.Element:
 
 def mesh_objects(model: ElementTree.Element) -> list[ElementTree.Element]:
     return [o for o in model.iterfind("m:resources/m:object", NS) if o.find("m:mesh", NS) is not None]
+
+
+def cube_stl(path: Path, origin: tuple[float, float, float], size: float) -> Path:
+    """Write a binary STL of an axis-aligned cube (12 triangles, outward normals)."""
+    x, y, z = origin
+    s = size
+    v = [(x + dx * s, y + dy * s, z + dz * s) for dx in (0, 1) for dy in (0, 1) for dz in (0, 1)]
+    # vertex index = dx*4 + dy*2 + dz
+    quads = [(0, 2, 6, 4), (1, 5, 7, 3), (0, 4, 5, 1), (2, 3, 7, 6), (0, 1, 3, 2), (4, 6, 7, 5)]
+    tris = []
+    for a, b, c, d in quads:
+        tris += [(a, b, c), (a, c, d)]
+    return write_stl(path, [tuple(v[i] for i in t) for t in tris])
+
+
+def write_stl(path: Path, tris: list) -> Path:
+    """Write a binary STL from [((x,y,z), (x,y,z), (x,y,z)), ...]."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    out = bytearray(80) + struct.pack("<I", len(tris))
+    for tri in tris:
+        out += struct.pack("<3f", 0, 0, 0)
+        for p in tri:
+            out += struct.pack("<3f", *p)
+        out += b"\0\0"
+    path.write_bytes(bytes(out))
+    return path
