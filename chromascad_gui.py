@@ -243,6 +243,8 @@ class PreviewPane(ttk.Frame):
         name = self.picker.get()
         plan = self.plans.get(name)
         width, height = self.canvas.winfo_width(), self.canvas.winfo_height()
+        if not self.canvas.winfo_ismapped():
+            width = height = 0  # squeezed out of view: its reported size is stale
         self.requested_size = (width, height)
         if plan is None or width < self.MIN_SIZE or height < self.MIN_SIZE:
             self.shown_generation = self.generation
