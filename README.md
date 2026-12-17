@@ -1,5 +1,5 @@
 # ChromaSCAD
-__KROH-muh-scad__
+*KROH-muh-scad*
 
 Design a multi-color or multi-material print in a single OpenSCAD file, and let
 ChromaSCAD turn it into files your slicer understands: one STL per color, plus a
