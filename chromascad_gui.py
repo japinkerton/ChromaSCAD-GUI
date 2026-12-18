@@ -33,12 +33,11 @@ except ImportError:
 
 import chromascad as cs
 import chromascad_preview as pv
+from chromascad_editor import DIM, ERR, MAC, MOD, MOD_LABEL, OK, WARN, WINDOWS, EditorWindow
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 CLI = SCRIPT_DIR / "chromascad.py"
 DEFAULT_ROOT = Path.home()  # first-run browse folder; File ▸ Browse Folder… changes it
-MAC = sys.platform == "darwin"
-WINDOWS = os.name == "nt"
 
 
 def state_dir() -> Path:
@@ -54,10 +53,7 @@ STATE_PATH = state_dir() / "gui_state.json"
 MAX_RECENT = 10
 POLL_FILES_MS = 1500  # how often to check the open model / JSON for edits
 SETTLE_MS = 500  # auto-render waits until a saved file has stopped changing for this long
-MOD = "Command" if MAC else "Control"
-MOD_LABEL = "⌘" if MAC else "Ctrl+"
 
-OK, WARN, ERR, DIM = "#43a047", "#fb8c00", "#e53935", "#8a8a8a"
 PROGRESS_RE = re.compile(r"^\[(\d+)/(\d+)\] .* (ok|empty|failed) \(")
 TOTAL_RE = re.compile(r"^Rendering (\d+) job")
 # Lines that really are errors: OpenSCAD's ERROR: lines, the CLI's own errors, and a Python
