@@ -241,9 +241,12 @@ class RenderTests(GuiCase):
         self.open(self.model(source))
         self.app.render()
         self.pump(0.3)
-        self.app.cancel()
+        self.assertTrue(self.app.render_btn.cget("text").startswith("Cancel"))
+        self.app.primary_action()
         self.wait(lambda: not self.app.running, timeout=20)
         self.assertIn("Cancelled", self.app.status_label.cget("text"))
+        self.assertTrue(self.app.render_btn.cget("text").startswith("Render"))
+        self.assertFalse(self.app.progress.winfo_ismapped())
 
 
 class LogColourTests(GuiCase):
@@ -343,7 +346,7 @@ class ViewTests(GuiCase):
         self.app.toggle_compact()
         self.pump(0.2)
         self.assertTrue(self.app.compact)
-        self.assertFalse(self.app.cancel_btn.winfo_ismapped())
+        self.assertFalse(self.app.customize_btn.winfo_ismapped())
         self.assertTrue(self.app.render_btn.winfo_ismapped())
         self.assertEqual(self.app.view_btn.cget("text"), "Full view")
         self.reopen(scad)
@@ -354,6 +357,62 @@ class ViewTests(GuiCase):
         state = json.loads(g.STATE_PATH.read_text(encoding="utf-8"))
         self.assertTrue(state["compact"])
         self.assertNotIn("1x1", state.get("geometry", ""))
+
+
+class LayoutTests(GuiCase):
+    def test_render_button_counts_ticked_sets(self):
+        self.open(self.model(THREE_COLORS, sets={"a": {}, "b": {}, "c": {}}))
+        self.assertTrue(self.app.render_btn.cget("text").startswith("Render 3 sets"))
+        self.app.set_vars["b"].set(False)
+        self.assertTrue(self.app.render_btn.cget("text").startswith("Render 2 sets"))
+        self.app.set_vars["c"].set(False)
+        self.assertTrue(self.app.render_btn.cget("text").startswith("Render 1 set"))
+
+    def test_render_button_without_json(self):
+        self.open(self.model(THREE_COLORS))
+        self.assertEqual(self.app.render_btn.cget("text"), f"Render   {g.MOD_LABEL}R")
+
+    def test_output_summary(self):
+        self.open(self.model(THREE_COLORS, sets={"a": {}}))
+        a = self.app
+        a.out_var.set(""); a.threemf_var.set(True); a.merge_var.set(False)
+        self.assertEqual(a.output_summary(), "Next to model · 3MF per set")
+        a.merge_var.set(True)
+        self.assertEqual(a.output_summary(), "Next to model · One 3MF with all sets")
+        a.merge_var.set(False); a.threemf_var.set(False)
+        self.assertEqual(a.output_summary(), "Next to model · STLs only")
+        a.threemf_var.set(True); a.out_var.set(str(self.tmp / "renders"))
+        self.assertEqual(a.output_summary(), "renders · 3MF per set")
+        self.assertEqual(a.output_summary_var.get(), "renders · 3MF per set")
+
+    def test_output_section_opens_and_is_remembered(self):
+        scad = self.model(THREE_COLORS)
+        self.open(scad)
+        self.root.deiconify(); self.pump(0.2)
+        self.assertFalse(self.app.keep_stl_chk.winfo_ismapped())
+        self.app.toggle_output(); self.pump(0.2)
+        self.assertTrue(self.app.keep_stl_chk.winfo_ismapped())
+        self.reopen(scad)
+        self.assertTrue(self.app.output_open.get())
+
+    def test_clicking_a_set_previews_it(self):
+        self.open(self.model(THREE_COLORS, sets={"a": {}, "b": {}}))
+        self.app.set_rows["b"].event_generate("<Button-1>")
+        self.pump(0.1)
+        self.assertEqual(self.app.preview.current, "b")
+        self.assertEqual(self.app.preview.note_var.get(), g.PreviewPane.NOT_RENDERED)
+        self.assertTrue(self.app.set_vars["a"].get() and self.app.set_vars["b"].get())  # ticks untouched
+
+    def test_everything_fits_at_minimum_size(self):
+        names = {f"Set number {i}": {} for i in range(25)}
+        self.open(self.model(THREE_COLORS, sets=names))
+        self.app.title_var.set("a model with a very long name indeed " * 3)
+        self.root.deiconify()
+        self.root.geometry("860x560"); self.app.toggle_output(); self.pump(0.3)
+        for frame in (self.app.toolbar, self.app.statusbar):
+            self.assertLessEqual(frame.winfo_reqwidth(), frame.winfo_width(), frame)
+        self.assertLessEqual(self.root.winfo_reqheight(), 560)
+        self.assertLessEqual(self.root.winfo_reqwidth(), 860)
 
 
 def reddish(rgb) -> bool:

@@ -383,6 +383,7 @@ class App:
         self.render_since: float | None = None
         self.has_json = False
         self.set_vars: dict[str, tk.BooleanVar] = {}
+        self.set_rows: dict[str, ttk.Label] = {}  # set name -> its name label in the list
         self.mtimes: tuple | None = None
         self.proc: subprocess.Popen | None = None
         self.lines: queue.Queue = queue.Queue()
@@ -402,6 +403,7 @@ class App:
         self.auto_var = tk.BooleanVar(value=opts.get("auto_render", False))
         self.jobs_var = tk.StringVar(value=str(opts.get("jobs", self.cfg.get("jobs") or 0)))
         self.out_var = tk.StringVar(value=opts.get("out", ""))
+        self.output_open = tk.BooleanVar(value=opts.get("output_open", False))
 
         browse_root = Path(self.state.get("root") or DEFAULT_ROOT)
         self.browse_root = browse_root if browse_root.is_dir() else DEFAULT_ROOT
@@ -437,18 +439,93 @@ class App:
         self.root.minsize(860, 560)
         self.root.geometry("1100x720")
 
+        self.bold_font = font.nametofont("TkDefaultFont").copy()
+        self.bold_font.configure(weight="bold")
+
+        # Bars first, so the body is what gives up space when the window is small.
+        self.build_toolbar()
+        self.build_statusbar()
+        self.build_log()
+        self.body = ttk.Frame(self.root)
+        self.body.pack(fill="both", expand=True)
+        self.build_right_panel()
+        self.panes = ttk.PanedWindow(self.body, orient="horizontal")
+        self.panes.pack(fill="both", expand=True)
+        self.build_sidebar()
+        self.preview = PreviewPane(self.panes, self.root)
+        self.preview.configure(padding=(8, 8, 8, 8))
+        self.panes.add(self.preview, weight=3)
+
+        # Bind both cases: with Caps Lock on, Tk reports the upper-case key.
+        for key in ("r", "R"):
+            self.root.bind_all(f"<{MOD}-{key}>", lambda e: self.render())
+        for key in ("o", "O"):
+            self.root.bind_all(f"<{MOD}-{key}>", lambda e: self.open_dialog())
+        self.root.bind_all(f"<{MOD}-period>", lambda e: self.cancel())
+        self.root.bind_all("<Escape>", lambda e: self.cancel())
+        self.root.bind_all(f"<{MOD}-backslash>", lambda e: self.toggle_compact())
+        for key in ("e", "E"):
+            self.root.bind_all(f"<{MOD}-{key}>", lambda e: self.open_editor())
+
+    def build_toolbar(self) -> None:
+        """Model name and folder on the left; Auto-render, Customize… and Render on the right."""
         title_font = font.nametofont("TkDefaultFont").copy()
         size = title_font.cget("size")  # negative = pixels, positive = points
-        title_font.configure(size=size + 6 if size > 0 else size - 8, weight="bold")
-        bold_font = font.nametofont("TkDefaultFont").copy()
-        bold_font.configure(weight="bold")
+        title_font.configure(size=size + 2 if size > 0 else size - 3, weight="bold")
 
-        panes = ttk.PanedWindow(self.root, orient="horizontal")
-        panes.pack(fill="both", expand=True)
-        self.panes = panes
+        bar = ttk.Frame(self.root, padding=(12, 8))
+        bar.pack(side="top", fill="x")
+        self.toolbar = bar
+        self.render_btn = ttk.Button(bar, text=self.render_label(), command=self.primary_action,
+                                     state="disabled", default="active")
+        self.render_btn.pack(side="right")
+        self.customize_btn = ttk.Button(bar, text="Customize…", command=self.open_editor, state="disabled")
+        self.customize_btn.pack(side="right", padx=(0, 6))
+        ttk.Checkbutton(bar, text="Auto-render on save", variable=self.auto_var,
+                        command=self.auto_toggled).pack(side="right", padx=(0, 12))
 
-        # Left: file browser
-        left = ttk.Frame(panes, padding=(8, 8, 4, 8))
+        names = ttk.Frame(bar)
+        names.pack(side="left", fill="x", expand=True, padx=(0, 12))
+        self.title_var = tk.StringVar(value="No model open")
+        self.path_var = tk.StringVar(value="Pick a .scad file on the left, or File ▸ Open…")
+        # width=1: a long name or folder elides instead of widening the window.
+        ttk.Label(names, textvariable=self.title_var, font=title_font, width=1).pack(fill="x")
+        ttk.Label(names, textvariable=self.path_var, foreground=DIM, width=1).pack(fill="x")
+        ttk.Separator(self.root).pack(side="top", fill="x")
+
+    def build_statusbar(self) -> None:
+        """Status text on the left; progress while rendering, Show outputs, Log and the view toggle."""
+        bar = ttk.Frame(self.root, padding=(10, 4))
+        bar.pack(side="bottom", fill="x")
+        self.statusbar = bar
+        self.view_btn = ttk.Button(bar, text="Compact view", command=self.toggle_compact)
+        self.view_btn.pack(side="right")
+        self.log_btn = ttk.Button(bar, text="Log ▴", command=self.toggle_log)
+        self.log_btn.pack(side="right", padx=(0, 6))
+        self.reveal_btn = ttk.Button(bar, text="Show outputs", command=self.reveal, state="disabled")
+        self.reveal_btn.pack(side="right", padx=(0, 6))
+        # Packed just left of Show outputs while a render runs.
+        self.progress = ttk.Progressbar(bar, mode="determinate", maximum=1, length=140)
+        self.status_label = ttk.Label(bar, text="", anchor="w", width=1)
+        self.status_label.pack(side="left", fill="x", expand=True, padx=(0, 8))
+        ttk.Separator(self.root).pack(side="bottom", fill="x")
+
+    def build_log(self) -> None:
+        """The render log, shown above the status bar by Log ▴ (starts hidden)."""
+        self.log_frame = ttk.Frame(self.root, padding=(8, 6, 8, 6))
+        self.log_text = tk.Text(self.log_frame, wrap="none", font="TkFixedFont", height=8, width=40,
+                                state="disabled", borderwidth=1, relief="solid")
+        lsb = ttk.Scrollbar(self.log_frame, orient="vertical", command=self.log_text.yview)
+        self.log_text.configure(yscrollcommand=lsb.set)
+        self.log_text.pack(side="left", fill="both", expand=True)
+        lsb.pack(side="right", fill="y")
+        for tag, colour in (("ok", OK), ("warn", WARN), ("err", ERR), ("dim", DIM)):
+            self.log_text.tag_configure(tag, foreground=colour)
+        self.log_text.tag_configure("bold", font=self.bold_font)
+
+    def build_sidebar(self) -> None:
+        """The file browser, with Folder… and ↻ in its header."""
+        left = ttk.Frame(self.panes, padding=(8, 8, 4, 8))
         bar = ttk.Frame(left)
         bar.pack(fill="x")
         self.root_var = tk.StringVar()
@@ -461,122 +538,138 @@ class App:
         self.tree = ttk.Treeview(tf, columns=("sets",), selectmode="browse")
         self.tree.heading("#0", text="Name", anchor="w")
         self.tree.heading("sets", text="Sets")
-        self.tree.column("#0", width=280)
+        self.tree.column("#0", width=160)
         self.tree.column("sets", width=48, anchor="center", stretch=False)
-        self.tree.tag_configure("scad", font=bold_font)
+        self.tree.tag_configure("scad", font=self.bold_font)
         tsb = ttk.Scrollbar(tf, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=tsb.set)
         self.tree.pack(side="left", fill="both", expand=True)
         tsb.pack(side="right", fill="y")
         self.tree.bind("<<TreeviewOpen>>", self.on_tree_open)
         self.tree.bind("<<TreeviewSelect>>", self.on_tree_select)
-        panes.add(left, weight=1)
+        self.panes.add(left, weight=1)
         self.left_pane = left
 
-        # Right: model, options, render, log
-        right = ttk.Frame(panes, padding=(8, 8, 8, 8))
-        self.title_var = tk.StringVar(value="No model open")
-        self.path_var = tk.StringVar(value="Pick a .scad file on the left, or File ▸ Open…")
-        ttk.Label(right, textvariable=self.title_var, font=title_font).pack(anchor="w")
-        ttk.Label(right, textvariable=self.path_var, foreground=DIM, width=1).pack(anchor="w", fill="x")
+    def build_right_panel(self) -> None:
+        """Parameter sets (a scrolling list) over the collapsible Output section."""
+        panel = ttk.Frame(self.body, width=280, padding=(8, 8, 10, 8))
+        panel.pack_propagate(False)  # a fixed width; its height follows the body
+        panel.pack(side="right", fill="y")
+        self.right_panel = panel
 
-        sets_box = ttk.LabelFrame(right, text="Parameter sets", padding=(8, 4))
-        sets_box.pack(fill="x", pady=(8, 0))
-        sbar = ttk.Frame(sets_box)
-        sbar.pack(fill="x")
-        self.params_var = tk.StringVar()
-        ttk.Label(sbar, textvariable=self.params_var, foreground=DIM).pack(side="left")
-        self.none_btn = ttk.Button(sbar, text="None", width=5, command=lambda: self.check_all(False))
-        self.all_btn = ttk.Button(sbar, text="All", width=5, command=lambda: self.check_all(True))
+        head = ttk.Frame(panel)
+        head.pack(side="top", fill="x")
+        ttk.Label(head, text="Parameter sets", font=self.bold_font).pack(side="left")
+        self.none_btn = ttk.Button(head, text="None", width=5, command=lambda: self.check_all(False))
+        self.all_btn = ttk.Button(head, text="All", width=5, command=lambda: self.check_all(True))
         self.none_btn.pack(side="right")
         self.all_btn.pack(side="right", padx=(0, 4))
-        self.customize_btn = ttk.Button(sbar, text="Customize…", command=self.open_editor, state="disabled")
-        self.customize_btn.pack(side="right", padx=(0, 12))
-        self.sets_frame = ttk.Frame(sets_box)
-        self.sets_frame.pack(fill="x", pady=(4, 0))
+        self.params_var = tk.StringVar()
+        ttk.Label(panel, textvariable=self.params_var, foreground=DIM, wraplength=250).pack(
+            side="top", anchor="w")
 
-        opts = ttk.LabelFrame(right, text="Options", padding=(8, 4))
-        opts.pack(fill="x", pady=(8, 0))
-        orow = ttk.Frame(opts)
-        orow.pack(fill="x")
-        ttk.Label(orow, text="Output:").pack(side="left")
-        self.out_label = ttk.Label(orow, anchor="w", width=1)
-        self.out_label.pack(side="left", fill="x", expand=True, padx=(6, 6))
-        ttk.Button(orow, text="Next to model", command=lambda: self.set_out("")).pack(side="right")
-        ttk.Button(orow, text="Choose…", command=self.choose_out).pack(side="right", padx=(0, 4))
-        self.out_var.trace_add("write", lambda *_: self.update_out_label())
-        self.update_out_label()
+        self.build_output_section(panel)  # packed at the bottom before the list takes the rest
+        ttk.Separator(panel).pack(side="bottom", fill="x", pady=(8, 6))
+        self.build_set_list(panel)
 
-        crow = ttk.Frame(opts)
-        crow.pack(fill="x", pady=(6, 0))
-        ttk.Checkbutton(crow, text="3MF per set", variable=self.threemf_var,
-                        command=self.sync_stl_option).pack(side="left")
-        self.merge_chk = ttk.Checkbutton(crow, text="One 3MF with all sets", variable=self.merge_var,
+    def build_set_list(self, panel: ttk.Frame) -> None:
+        box = ttk.Frame(panel)
+        box.pack(side="top", fill="both", expand=True, pady=(6, 0))
+        self.sets_box = box
+        bg = ttk.Style().lookup("TFrame", "background")
+        self.sets_canvas = tk.Canvas(box, highlightthickness=0, borderwidth=0, width=1, height=1,
+                                     **({"background": bg} if bg else {}))
+        self.sets_sb = ttk.Scrollbar(box, orient="vertical", command=self.sets_canvas.yview)
+        self.sets_canvas.configure(yscrollcommand=self.sets_scrolled)
+        self.sets_canvas.pack(side="left", fill="both", expand=True)
+        self.sets_frame = ttk.Frame(self.sets_canvas)
+        sets_id = self.sets_canvas.create_window(0, 0, window=self.sets_frame, anchor="nw")
+        self.sets_frame.bind("<Configure>", lambda e: self.sets_canvas.configure(
+            scrollregion=self.sets_canvas.bbox("all")))
+        self.sets_canvas.bind("<Configure>", lambda e: self.sets_canvas.itemconfigure(sets_id, width=e.width))
+        box.bind("<Enter>", lambda e: self.root.bind_all("<MouseWheel>", self.on_sets_wheel))
+        box.bind("<Leave>", self.sets_left)
+
+    def sets_scrolled(self, first: str, last: str) -> None:
+        """The scrollbar shows only when the sets don't all fit."""
+        self.sets_sb.set(first, last)
+        if float(first) <= 0.0 and float(last) >= 1.0:
+            self.sets_sb.pack_forget()
+        elif not self.sets_sb.winfo_manager():
+            self.sets_sb.pack(side="right", fill="y", before=self.sets_canvas)
+
+    def on_sets_wheel(self, event) -> None:
+        if self.sets_canvas.yview() == (0.0, 1.0):
+            return
+        step = -event.delta if MAC else -event.delta // 120
+        self.sets_canvas.yview_scroll(step, "units")
+
+    def sets_left(self, _event) -> None:
+        # Moving onto a row inside the list also counts as leaving it; only a real exit unbinds.
+        inside = self.root.winfo_containing(*self.root.winfo_pointerxy())
+        if inside is None or not str(inside).startswith(str(self.sets_box)):
+            self.root.unbind_all("<MouseWheel>")
+
+    def build_output_section(self, panel: ttk.Frame) -> None:
+        """A one-line summary of the output options; opens to show them all."""
+        out = ttk.Frame(panel)
+        out.pack(side="bottom", fill="x")
+        self.output_btn = ttk.Button(out, text="▸ Output", style="Toolbutton", command=self.toggle_output)
+        self.output_btn.pack(anchor="w")
+        self.output_summary_var = tk.StringVar()
+        ttk.Label(out, textvariable=self.output_summary_var, foreground=DIM, wraplength=250).pack(anchor="w")
+
+        body = self.output_body = ttk.Frame(out)
+        folder = ttk.Frame(body)
+        folder.pack(fill="x")
+        ttk.Label(folder, text="Folder:").pack(side="left")
+        self.out_label = ttk.Label(folder, anchor="w", width=1)
+        self.out_label.pack(side="left", fill="x", expand=True, padx=(4, 0))
+        buttons = ttk.Frame(body)
+        buttons.pack(fill="x", pady=(2, 4))
+        ttk.Button(buttons, text="Choose…", command=self.choose_out).pack(side="left")
+        ttk.Button(buttons, text="Next to model", command=lambda: self.set_out("")).pack(side="left", padx=(4, 0))
+        ttk.Checkbutton(body, text="3MF per set", variable=self.threemf_var,
+                        command=self.sync_stl_option).pack(anchor="w")
+        self.merge_chk = ttk.Checkbutton(body, text="One 3MF with all sets", variable=self.merge_var,
                                          command=self.sync_stl_option)
-        self.merge_chk.pack(side="left", padx=(12, 0))
-        self.keep_stl_chk = ttk.Checkbutton(crow, text="Keep STLs", variable=self.keep_stl_var)
-        self.keep_stl_chk.pack(side="left", padx=(12, 0))
+        self.merge_chk.pack(anchor="w")
+        self.keep_stl_chk = ttk.Checkbutton(body, text="Keep STLs", variable=self.keep_stl_var)
+        self.keep_stl_chk.pack(anchor="w")
+        ttk.Checkbutton(body, text="Per-set subfolders", variable=self.subfolders_var).pack(anchor="w")
+        ttk.Checkbutton(body, text="Verbose", variable=self.verbose_var).pack(anchor="w")
+        jobs = ttk.Frame(body)
+        jobs.pack(fill="x", pady=(4, 0))
+        ttk.Label(jobs, text="Jobs:").pack(side="left")
+        ttk.Spinbox(jobs, from_=0, to=256, width=4, textvariable=self.jobs_var).pack(side="left", padx=(4, 4))
+        ttk.Label(jobs, text="(0 = all cores)", foreground=DIM).pack(side="left")
 
-        frow = ttk.Frame(opts)
-        frow.pack(fill="x", pady=(4, 0))
-        ttk.Checkbutton(frow, text="Per-set subfolders", variable=self.subfolders_var).pack(side="left")
-        ttk.Checkbutton(frow, text="Verbose", variable=self.verbose_var).pack(side="left", padx=(12, 0))
-        ttk.Label(frow, text="(0 = all cores)", foreground=DIM).pack(side="right")
-        ttk.Spinbox(frow, from_=0, to=256, width=4, textvariable=self.jobs_var).pack(side="right", padx=(4, 4))
-        ttk.Label(frow, text="Jobs:").pack(side="right")
+        self.out_var.trace_add("write", lambda *_: self.update_out_label())
+        for var in (self.out_var, self.threemf_var, self.merge_var):
+            var.trace_add("write", lambda *_: self.update_output_summary())
+        self.update_out_label()
+        self.update_output_summary()
+        self.show_output()
 
-        act = ttk.Frame(right)
-        act.pack(fill="x", pady=(10, 0))
-        self.render_btn = ttk.Button(act, text=f"▶  Render   {MOD_LABEL}R", command=self.render, state="disabled")
-        self.render_btn.pack(side="left", ipadx=12, ipady=4)
-        self.cancel_btn = ttk.Button(act, text="Cancel", command=self.cancel, state="disabled")
-        self.cancel_btn.pack(side="left", padx=(6, 0))
-        ttk.Checkbutton(act, text="Auto-render on save", variable=self.auto_var,
-                        command=self.auto_toggled).pack(side="left", padx=(12, 0))
-        self.reveal_btn = ttk.Button(act, text="Show outputs", command=self.reveal, state="disabled")
-        self.reveal_btn.pack(side="right")
-        self.view_btn = ttk.Button(act, text="Compact view", command=self.toggle_compact)
-        self.view_btn.pack(side="right", padx=(0, 6))
+    def toggle_output(self) -> None:
+        self.output_open.set(not self.output_open.get())
+        self.show_output()
 
-        prow = ttk.Frame(right)
-        prow.pack(fill="x", pady=(8, 0))
-        self.progress = ttk.Progressbar(prow, mode="determinate", maximum=1)
-        self.progress.pack(fill="x")
-        self.status_label = ttk.Label(right, text="", anchor="w")
-        self.status_label.pack(fill="x", pady=(4, 0))
+    def show_output(self) -> None:
+        if self.output_open.get():
+            self.output_body.pack(fill="x", pady=(6, 0))
+        else:
+            self.output_body.pack_forget()
+        self.output_btn.configure(text="▾ Output" if self.output_open.get() else "▸ Output")
 
-        lower = ttk.PanedWindow(right, orient="horizontal")  # log beside the preview
-        lower.pack(fill="both", expand=True, pady=(6, 0))
-        lf = ttk.Frame(lower)
-        lower.add(lf, weight=3)
-        self.preview = PreviewPane(lower, self.root)
-        lower.add(self.preview, weight=2)
-        self.log_text = tk.Text(lf, wrap="none", font="TkFixedFont", height=12, width=40,
-                                state="disabled", borderwidth=1, relief="solid")
-        lsb = ttk.Scrollbar(lf, orient="vertical", command=self.log_text.yview)
-        self.log_text.configure(yscrollcommand=lsb.set)
-        self.log_text.pack(side="left", fill="both", expand=True)
-        lsb.pack(side="right", fill="y")
-        for tag, colour in (("ok", OK), ("warn", WARN), ("err", ERR), ("dim", DIM)):
-            self.log_text.tag_configure(tag, foreground=colour)
-        self.log_text.tag_configure("bold", font=bold_font)
-        panes.add(right, weight=3)
-
-        # Widgets hidden in compact view; everything else in these frames stays.
-        full_only = {sets_box, opts, prow, self.status_label, self.cancel_btn, self.reveal_btn}
-        self.layouts = [[(w, w.pack_info(), w in full_only) for w in frame.pack_slaves()]
-                        for frame in (right, act)]
-
-        # Bind both cases: with Caps Lock on, Tk reports the upper-case key.
-        for key in ("r", "R"):
-            self.root.bind_all(f"<{MOD}-{key}>", lambda e: self.render())
-        for key in ("o", "O"):
-            self.root.bind_all(f"<{MOD}-{key}>", lambda e: self.open_dialog())
-        self.root.bind_all(f"<{MOD}-period>", lambda e: self.cancel())
-        self.root.bind_all("<Escape>", lambda e: self.cancel())
-        self.root.bind_all(f"<{MOD}-backslash>", lambda e: self.toggle_compact())
-        for key in ("e", "E"):
-            self.root.bind_all(f"<{MOD}-{key}>", lambda e: self.open_editor())
+    def toggle_log(self) -> None:
+        """Show or hide the log above the status bar."""
+        if self.log_frame.winfo_manager():
+            self.log_frame.pack_forget()
+            self.log_btn.configure(text="Log ▴")
+        else:
+            self.log_frame.pack(side="bottom", fill="x", before=self.body)  # between body and status bar
+            self.log_btn.configure(text="Log ▾")
 
     def build_menu(self) -> None:
         menubar = tk.Menu(self.root)
@@ -720,6 +813,9 @@ class App:
         self.render_btn.configure(state="normal")
         self.reveal_btn.configure(state="normal")
         self.customize_btn.configure(state="normal")
+        names = list(self.set_vars) if self.has_json else []
+        if names and self.preview.current not in names:
+            self.preview_set(names[0])
         if self.editor_win and (not self.editor_win.editor or self.editor_win.editor.scad != path):
             self.editor_win.load(path)
 
@@ -734,8 +830,11 @@ class App:
         except (cs.ChromaError, OSError) as e:
             self.has_json = False
             self.params_var.set("")
-            ttk.Label(self.sets_frame, text=str(e), foreground=ERR, wraplength=600).pack(anchor="w")
+            self.set_rows = {}
+            ttk.Label(self.sets_frame, text=str(e), foreground=ERR, wraplength=250).pack(anchor="w")
             self.sync_stl_option()
+            self.update_render_label()
+            self.update_output_summary()
             return
 
         self.has_json = json_path is not None
@@ -745,9 +844,8 @@ class App:
         self.sync_stl_option()
 
         old = {k: v.get() for k, v in self.set_vars.items()}
-        self.set_vars = {}
-        cols = 3
-        for i, (name, params) in enumerate(sets.items()):
+        self.set_vars, self.set_rows = {}, {}
+        for name, params in sets.items():
             try:
                 n = cs.color_count(params, None, scad_default, name)
                 desc, colour = f"{n} color{'s' if n != 1 else ''}", None
@@ -756,15 +854,50 @@ class App:
             except cs.ChromaError:
                 desc, colour = "CC_COLOR_COUNT must be a number", ERR
             var = tk.BooleanVar(value=old.get(name, True))
+            var.trace_add("write", lambda *_: self.update_render_label())
             self.set_vars[name] = var
-            cell = ttk.Frame(self.sets_frame)
-            cell.grid(row=i // cols, column=i % cols, sticky="w", padx=(0, 18), pady=1)
-            chk = ttk.Checkbutton(cell, text=name, variable=var)
+            row = ttk.Frame(self.sets_frame)
+            row.pack(fill="x", pady=1)
+            chk = ttk.Checkbutton(row, variable=var)  # ticks only; the name previews
             chk.pack(side="left")
             if not self.has_json:
                 chk.configure(state="disabled")
-            lbl = ttk.Label(cell, text=desc, foreground=colour or DIM)
-            lbl.pack(side="left", padx=(4, 0))
+            count = ttk.Label(row, text=desc, foreground=colour or DIM, cursor="hand2")
+            count.pack(side="right", padx=(6, 0))
+            label = ttk.Label(row, text=name, anchor="w", width=1, cursor="hand2")
+            label.pack(side="left", fill="x", expand=True)
+            for w in (label, count):
+                w.bind("<Button-1>", lambda e, n=name: self.preview_set(n))
+            self.set_rows[name] = label
+        self.highlight_row()
+        self.update_render_label()
+        self.update_output_summary()
+
+    def preview_set(self, name: str) -> None:
+        """Show this set in the preview and mark its row."""
+        self.preview.select(name)
+        self.highlight_row()
+
+    def highlight_row(self) -> None:
+        for name, label in self.set_rows.items():
+            label.configure(font=self.bold_font if name == self.preview.current else "")
+
+    def render_label(self) -> str:
+        if self.running:
+            return f"Cancel   {MOD_LABEL}."
+        n = sum(v.get() for v in self.set_vars.values()) if self.has_json else 0
+        text = f"Render {n} set{'s' if n != 1 else ''}" if n else "Render"
+        return f"{text}   {MOD_LABEL}R"
+
+    def update_render_label(self) -> None:
+        self.render_btn.configure(text=self.render_label())
+
+    def primary_action(self) -> None:
+        """The Render button: Cancel while a render runs."""
+        if self.running:
+            self.cancel()
+        else:
+            self.render()
 
     def check_all(self, value: bool) -> None:
         for v in self.set_vars.values():
@@ -849,6 +982,20 @@ class App:
         if d:
             self.out_var.set(d)
 
+    def output_summary(self) -> str:
+        out = self.out_var.get()
+        folder = (Path(out).name or out) if out else "Next to model"
+        if self.merging:
+            kind = "One 3MF with all sets"
+        elif self.threemf_var.get():
+            kind = "3MF per set"
+        else:
+            kind = "STLs only"
+        return f"{folder} · {kind}"
+
+    def update_output_summary(self) -> None:
+        self.output_summary_var.set(self.output_summary())
+
     def update_out_label(self) -> None:
         out = self.out_var.get()
         self.out_label.configure(text=pretty(out) if out else "next to the model", foreground="" if out else DIM)
@@ -929,8 +1076,8 @@ class App:
             self.set_status("Rendering… (unsaved changes in the editor aren't included)", WARN)
         else:
             self.set_status("Rendering…", None)
-        self.render_btn.configure(state="disabled")
-        self.cancel_btn.configure(state="normal")
+        self.render_btn.configure(text=self.render_label(), state="normal")
+        self.progress.pack(side="right", padx=(0, 8), after=self.reveal_btn)
         threading.Thread(target=self.read_output, args=(self.proc,), daemon=True).start()
         self.root.after(50, self.drain_output)
 
@@ -986,8 +1133,8 @@ class App:
         code = self.proc.returncode
         self.proc = None
         secs = time.monotonic() - self.started
-        self.render_btn.configure(state="normal")
-        self.cancel_btn.configure(state="disabled")
+        self.render_btn.configure(text=self.render_label())
+        self.progress.pack_forget()
         summary = self.last_line_starting("Done in")
         if self.cancelled:
             self.set_status(f"Cancelled after {secs:.1f}s.", WARN)
@@ -1002,6 +1149,7 @@ class App:
         self.log(f"\n[exit {code}]\n", "dim")
         if code == 0 and not self.cancelled:
             self.preview.show(self.last_plans, self.render_since)
+            self.highlight_row()
         else:
             self.preview.mark_stale()
 
@@ -1065,7 +1213,7 @@ class App:
 
     def place_sash(self) -> None:
         if not self.compact:
-            self.panes.sashpos(0, int(self.state.get("sash") or 340))
+            self.panes.sashpos(0, int(self.state.get("sash") or 240))
 
     def set_compact(self, compact: bool, startup: bool = False) -> None:
         """Compact view: just the model, Render, a short log, and the Full view button."""
@@ -1078,15 +1226,11 @@ class App:
 
         if compact:
             self.panes.forget(self.left_pane)
+            self.right_panel.pack_forget()
         else:
             self.panes.insert(0, self.left_pane, weight=1)
-        for items in self.layouts:
-            for w, _, _ in items:
-                w.pack_forget()
-            for w, info, full_only in items:
-                if not (compact and full_only):
-                    w.pack(**info)
-        self.log_text.configure(height=6 if compact else 12)
+            self.right_panel.pack(side="right", fill="y", before=self.panes)
+        self.log_text.configure(height=6 if compact else 8)
         self.view_btn.configure(text="Full view" if compact else "Compact view")
 
         # Restore this view's own size, keeping the window where it is.
@@ -1142,6 +1286,7 @@ class App:
             "auto_render": self.auto_var.get(),
             "jobs": self.jobs_var.get(),
             "out": self.out_var.get(),
+            "output_open": self.output_open.get(),
         }
         save_state(self.state)
         self.root.destroy()
