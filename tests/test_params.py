@@ -105,5 +105,162 @@ class ParseTests(unittest.TestCase):
         self.assertIsNone(cp.check_value(p["S"], "anything ; at all"))
 
 
+BASIC = {"SWATCH_DIAMETER": "50.000000000000001", "LABEL_STYLE": "Engrave", "LABEL_LINE_1": "Hobby Lobby PLA",
+         "CC_COLOR_COUNT": "1"}
+
+
+class SetEditorTests(TempDirCase):
+    def make(self, sets: dict | None = None) -> cp.SetEditor:
+        self.scad = self.model(SWATCH_FIXTURE, sets=sets)
+        self.json = self.scad.with_suffix(".json")
+        return cp.SetEditor(self.scad)
+
+    def saved(self) -> dict:
+        return json.loads(self.json.read_text(encoding="utf-8"))
+
+    def test_untouched_values_keep_their_text(self):
+        ed = self.make({"Basic": dict(BASIC)})
+        ed.set_value("Basic", "LABEL_LINE_1", "PLA")
+        ed.save()
+        saved = self.saved()["parameterSets"]["Basic"]
+        self.assertEqual(saved["SWATCH_DIAMETER"], "50.000000000000001")
+        self.assertEqual(saved["LABEL_LINE_1"], "PLA")
+
+    def test_saved_keys_sorted_and_all_params_present(self):
+        ed = self.make({"s": {"LABEL_LINE_1": "x"}})
+        ed.set_value("s", "LABEL_LINE_1", "y")
+        ed.save()
+        saved = self.saved()["parameterSets"]["s"]
+        self.assertEqual(list(saved), sorted(p.name for p in ed.params))
+        self.assertEqual(saved["SWATCH_DIAMETER"], "50")
+
+    def test_unknown_keys_kept(self):
+        ed = self.make({"s": {"OLD_PARAM": "1"}})
+        ed.set_value("s", "LABEL_LINE_1", "y")
+        ed.save()
+        self.assertEqual(self.saved()["parameterSets"]["s"]["OLD_PARAM"], "1")
+
+    def test_extra_top_level_keys_kept(self):
+        self.scad = self.model(SWATCH_FIXTURE)
+        self.json = self.scad.with_suffix(".json")
+        self.json.write_text(json.dumps({"fileFormatVersion": "1", "parameterSets": {"s": {}}, "note": "hi"}))
+        ed = cp.SetEditor(self.scad)
+        ed.set_value("s", "LABEL_LINE_1", "y")
+        ed.save()
+        self.assertEqual(self.saved()["note"], "hi")
+        self.assertEqual(self.saved()["fileFormatVersion"], "1")
+
+    def test_new_set_uses_defaults(self):
+        ed = self.make({"Basic": dict(BASIC)})
+        self.assertEqual(ed.new_set("Fresh"), "Fresh")
+        self.assertEqual(ed.sets["Fresh"], {p.name: p.default for p in ed.params})
+        self.assertEqual(ed.sets["Fresh"]["LABEL_LINE_1"], "PETG")
+
+    def test_duplicate_copies_values(self):
+        ed = self.make({"Basic": dict(BASIC)})
+        ed.duplicate_set("Basic", "Copy")
+        self.assertEqual(ed.sets["Copy"], ed.sets["Basic"])
+        ed.set_value("Copy", "LABEL_LINE_1", "z")
+        self.assertEqual(ed.sets["Basic"]["LABEL_LINE_1"], "Hobby Lobby PLA")  # a real copy
+
+    def test_rename_keeps_position(self):
+        ed = self.make({"a": {}, "b": {"LABEL_LINE_1": "B"}, "c": {}})
+        self.assertEqual(ed.rename_set("b", "z"), "z")
+        self.assertEqual(list(ed.sets), ["a", "z", "c"])
+        self.assertEqual(ed.sets["z"]["LABEL_LINE_1"], "B")
+
+    def test_delete_last_set_refused(self):
+        ed = self.make({"a": {}, "b": {}})
+        ed.delete_set("a")
+        with self.assertRaises(ValueError):
+            ed.delete_set("b")
+        self.assertEqual(list(ed.sets), ["b"])
+
+    def test_name_rules(self):
+        ed = self.make({"a": {}})
+        for bad in ("", "  "):
+            self.assertIsNotNone(ed.name_problem(bad))
+            with self.assertRaises(ValueError):
+                ed.new_set(bad)
+        self.assertIsNotNone(ed.name_problem("a"))
+        self.assertIsNotNone(ed.name_problem(" a "))
+        with self.assertRaises(ValueError):
+            ed.rename_set("a", "a")
+        self.assertEqual(ed.new_set("  x "), "x")
+        self.assertIn("x", ed.sets)
+
+    def test_dirty_tracking(self):
+        ed = self.make({"Basic": dict(BASIC)})
+        self.assertFalse(ed.dirty)
+        ed.set_value("Basic", "LABEL_LINE_1", "PLA")
+        self.assertTrue(ed.dirty)
+        ed.set_value("Basic", "LABEL_LINE_1", "Hobby Lobby PLA")
+        self.assertFalse(ed.dirty)
+        ed.set_value("Basic", "LABEL_LINE_1", "PLA")
+        ed.save()
+        self.assertFalse(ed.dirty)
+
+    def test_values_fill_defaults_and_differs(self):
+        ed = self.make({"s": {"LABEL_LINE_1": "x"}})
+        values = ed.values("s")
+        self.assertEqual(values["SWATCH_DIAMETER"], "50")
+        self.assertTrue(ed.differs("s", "LABEL_LINE_1"))
+        self.assertFalse(ed.differs("s", "SWATCH_DIAMETER"))
+        ed.reset_value("s", "LABEL_LINE_1")
+        self.assertFalse(ed.differs("s", "LABEL_LINE_1"))
+
+    def test_save_refuses_bad_number(self):
+        ed = self.make({"Basic": dict(BASIC)})
+        before = self.json.read_bytes()
+        ed.set_value("Basic", "SWATCH_DIAMETER", "abc")
+        with self.assertRaises(ValueError) as ctx:
+            ed.save()
+        self.assertIn("SWATCH_DIAMETER", str(ctx.exception))
+        self.assertIn("Basic", str(ctx.exception))
+        self.assertEqual(self.json.read_bytes(), before)
+
+    def test_no_json_then_save_creates_it(self):
+        ed = self.make(None)
+        self.assertEqual(ed.sets, {})
+        self.assertIsNone(ed.error)
+        ed.new_set("First")
+        ed.save()
+        self.assertEqual(self.saved()["fileFormatVersion"], "1")
+        self.assertIn("First", self.saved()["parameterSets"])
+        cs.load_param_sets(self.scad)  # and ChromaSCAD can read it
+
+    def test_invalid_json_is_not_overwritten(self):
+        for text in ("{bad", '{"fileFormatVersion": "1"}'):
+            self.scad = self.model(SWATCH_FIXTURE)
+            self.json = self.scad.with_suffix(".json")
+            self.json.write_text(text)
+            ed = cp.SetEditor(self.scad)
+            self.assertIsNotNone(ed.error, text)
+            with self.assertRaises(cs.ChromaError):
+                ed.save()
+            self.assertEqual(self.json.read_text(), text)
+
+    def test_changed_on_disk(self):
+        ed = self.make({"a": {}})
+        self.assertFalse(ed.changed_on_disk())
+        time.sleep(0.05)
+        self.json.write_text(json.dumps({"fileFormatVersion": "1", "parameterSets": {"a": {}, "b": {}}}))
+        self.assertTrue(ed.changed_on_disk())
+        ed.reload()
+        self.assertFalse(ed.changed_on_disk())
+        self.assertEqual(list(ed.sets), ["a", "b"])
+        ed.set_value("a", "LABEL_LINE_1", "q")
+        ed.save()
+        self.assertFalse(ed.changed_on_disk())
+
+    def test_reload_params_keeps_working_sets(self):
+        ed = self.make({"a": {}})
+        ed.set_value("a", "LABEL_LINE_1", "edited")
+        self.scad.write_text(SWATCH_FIXTURE.replace("/* [Hidden] */", "EXTRA = 7;\n/* [Hidden] */"))
+        ed.reload_params()
+        self.assertIn("EXTRA", [p.name for p in ed.params])
+        self.assertEqual(ed.values("a")["LABEL_LINE_1"], "edited")
+
+
 if __name__ == "__main__":
     unittest.main()

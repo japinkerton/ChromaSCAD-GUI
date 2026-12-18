@@ -7,9 +7,14 @@ No Tk here: chromascad_editor.py draws this, and the tests drive it directly.
 
 from __future__ import annotations
 
+import copy
+import json
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
+
+import chromascad as cs
 
 LOCK_PREFIX = "CC_"  # ChromaSCAD's color-control parameters, locked in the editor by default
 
@@ -228,3 +233,166 @@ def check_value(param: Param, value: str) -> str | None:
         if inner is None or (inner and not all(is_number(s) for s in inner.split(","))):
             return "must be a list of numbers, like [1, 2, 3]"
     return None
+
+
+# --------------------------------------------------------------------------- #
+# Editing parameter sets
+# --------------------------------------------------------------------------- #
+
+def as_text(value) -> str:
+    """A set's value as OpenSCAD stores it. Hand-written files may hold real JSON numbers or booleans."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return value if isinstance(value, str) else json.dumps(value)
+
+
+class SetEditor:
+    """A working copy of a model's parameter sets (<model>.json), in OpenSCAD's format.
+
+    Values are kept as the strings the file stores, so anything not edited is written
+    back exactly as it was read."""
+
+    def __init__(self, scad: Path):
+        self.scad = scad
+        self.json_path = scad.with_suffix(".json")
+        self.params: list[Param] = []
+        self.sets: dict[str, dict[str, str]] = {}
+        self.error: str | None = None
+        self._loaded: dict[str, dict[str, str]] = {}
+        self._doc: dict = {}
+        self._stamp: int | None = None
+        self.reload()
+
+    # ------------------------------------------------------------- files --
+
+    def disk_stamp(self) -> int | None:
+        try:
+            return self.json_path.stat().st_mtime_ns
+        except OSError:
+            return None
+
+    def reload(self) -> None:
+        """Re-read the .scad and the .json, dropping any unsaved edits."""
+        self.reload_params()
+        self.error, self._doc, sets = None, {}, {}
+        self._stamp = self.disk_stamp()
+        if self.json_path.exists():
+            try:
+                doc = json.loads(self.json_path.read_text(encoding="utf-8"))
+                found = doc.get("parameterSets") if isinstance(doc, dict) else None
+                if not found or not isinstance(found, dict):
+                    raise cs.ChromaError(f"{self.json_path}: no parameterSets found")
+                self._doc = doc
+                sets = {name: {k: as_text(v) for k, v in (values or {}).items()} for name, values in found.items()}
+            except json.JSONDecodeError as e:
+                self.error = f"{self.json_path}: invalid JSON ({e})"
+            except (cs.ChromaError, OSError) as e:
+                self.error = str(e)
+        self.sets = sets
+        self._loaded = copy.deepcopy(sets)
+
+    def reload_params(self) -> None:
+        """Re-read only the .scad's parameters, keeping the working sets."""
+        self.params = scad_params(self.scad)
+
+    def changed_on_disk(self) -> bool:
+        return self.disk_stamp() != self._stamp
+
+    def mark_seen(self) -> None:
+        """Accept the file on disk as it is now, so the next save overwrites it."""
+        self._stamp = self.disk_stamp()
+
+    # ------------------------------------------------------------ values --
+
+    @property
+    def dirty(self) -> bool:
+        return self.sets != self._loaded
+
+    def param(self, name: str) -> Param:
+        return next(p for p in self.params if p.name == name)
+
+    def values(self, set_name: str) -> dict[str, str]:
+        stored = self.sets[set_name]
+        return {p.name: stored.get(p.name, p.default) for p in self.params}
+
+    def set_value(self, set_name: str, name: str, value: str) -> None:
+        stored = self.sets[set_name]
+        original = self._loaded.get(set_name, {})
+        if name not in original and value == self.param(name).default:
+            stored.pop(name, None)  # back to an unlisted default: not an edit
+        else:
+            stored[name] = value
+
+    def reset_value(self, set_name: str, name: str) -> None:
+        self.set_value(set_name, name, self.param(name).default)
+
+    def differs(self, set_name: str, name: str) -> bool:
+        return self.values(set_name)[name] != self.param(name).default
+
+    # -------------------------------------------------------------- sets --
+
+    def name_problem(self, name: str, renaming: str | None = None) -> str | None:
+        name = name.strip()
+        if not name:
+            return "Enter a name for the set."
+        if name in self.sets:
+            return f"There's already a set called '{name}'."
+        return None
+
+    def _checked(self, name: str) -> str:
+        if problem := self.name_problem(name):
+            raise ValueError(problem)
+        return name.strip()
+
+    def new_set(self, name: str) -> str:
+        name = self._checked(name)
+        self.sets[name] = {p.name: p.default for p in self.params}
+        return name
+
+    def duplicate_set(self, source: str, name: str) -> str:
+        name = self._checked(name)
+        self.sets[name] = dict(self.sets[source])
+        return name
+
+    def rename_set(self, old: str, name: str) -> str:
+        name = self._checked(name)
+        self.sets = {(name if k == old else k): v for k, v in self.sets.items()}
+        return name
+
+    def delete_set(self, name: str) -> None:
+        if len(self.sets) <= 1:
+            raise ValueError("A model's parameter file needs at least one set, so the last set can't be deleted.")
+        del self.sets[name]
+
+    # -------------------------------------------------------------- save --
+
+    def invalid_values(self) -> list[str]:
+        problems = []
+        for set_name in self.sets:
+            for name, value in self.values(set_name).items():
+                if problem := check_value(self.param(name), value):
+                    problems.append(f"Set '{set_name}': {name}: {problem}")
+        return problems
+
+    def save(self) -> None:
+        if self.error:
+            raise cs.ChromaError(f"Not saving over a file that couldn't be read. {self.error}")
+        if problems := self.invalid_values():
+            raise ValueError("\n".join(problems))
+        if not self.sets:
+            raise ValueError("There are no parameter sets to save.")
+        built = {}
+        for set_name, stored in self.sets.items():
+            merged = {**stored, **self.values(set_name)}
+            built[set_name] = {k: merged[k] for k in sorted(merged)}
+        doc = dict(self._doc) if self._doc else {"fileFormatVersion": "1"}
+        doc.setdefault("fileFormatVersion", "1")
+        doc["parameterSets"] = built
+        text = json.dumps(doc, indent=4, ensure_ascii=False) + "\n"
+        tmp = self.json_path.with_name(self.json_path.name + ".tmp")
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, self.json_path)
+        self._doc = doc
+        self.sets = copy.deepcopy(built)
+        self._loaded = copy.deepcopy(built)
+        self._stamp = self.disk_stamp()
