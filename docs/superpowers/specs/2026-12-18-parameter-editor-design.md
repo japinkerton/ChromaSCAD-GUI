@@ -37,9 +37,10 @@ model whose variants live in Customizer parameter sets.
 - The main window already polls the `.scad`/`.json` for changes every couple of seconds
   and reloads its set list (and re-renders when "Auto-render on save" is on). Saving from
   the editor must flow through that path, not a separate one.
-- ChromaSCAD sets `CC_COLOR` itself for every render, so editing it is pointless.
-  `CC_COLOR_COUNT` must stay editable: the swatch needs it changed to 2 when
-  `LABEL_STYLE` goes to Inlay, and to 1 for Engrave.
+- ChromaSCAD sets `CC_COLOR` itself for every render, and `CC_COLOR_COUNT` is normally
+  set once per model, so both are easy to break by accident. But `CC_COLOR_COUNT`
+  sometimes does need changing: the swatch needs it set to 2 when `LABEL_STYLE` goes to
+  Inlay, and to 1 for Engrave.
 
 ## Approaches considered
 - **A. Its own window (chosen).** A "Customize…" button / ⌘E opens a separate editor window
@@ -78,8 +79,13 @@ The user picked A because the main UI is already getting busy.
   - `true`/`false` defaults → checkbox.
   - Vectors of numbers → one number box per element.
   - Anything else → text box.
-- **Hidden / not editable:** parameters under `/* [Hidden] */`, parameters whose default is
-  an expression rather than a literal, and `CC_COLOR`.
+- **Hidden / not editable:** parameters under `/* [Hidden] */`, and parameters whose
+  default is an expression rather than a literal.
+- **Color control parameters are locked:** `CC_COLOR` and `CC_COLOR_COUNT` (every
+  parameter named `CC_…`, wherever it sits in the file) are shown with their values but
+  greyed out and not editable. An **"Unlock color control"** checkbox, shown with them,
+  makes them editable. It starts unchecked every time the editor opens or switches
+  models, so they're never left unlocked by accident.
 - **Differences from defaults** are marked on each row (e.g. bold name), with a per-row
   "reset to default" action.
 - **Unsaved changes:** switching sets keeps edits per set until Save or Revert. Closing the
