@@ -294,10 +294,15 @@ class SetEditor:
                 found = doc.get("parameterSets") if isinstance(doc, dict) else None
                 if not found or not isinstance(found, dict):
                     raise cs.ChromaError(f"{self.json_path}: no parameterSets found")
+                for name, values in found.items():
+                    if values is not None and not isinstance(values, dict):
+                        raise cs.ChromaError(f"{self.json_path}: set '{name}' isn't a list of parameters")
                 self._doc = doc
                 sets = {name: {k: as_text(v) for k, v in (values or {}).items()} for name, values in found.items()}
             except json.JSONDecodeError as e:
                 self.error = f"{self.json_path}: invalid JSON ({e})"
+            except UnicodeDecodeError:
+                self.error = f"{self.json_path}: not a UTF-8 text file"
             except (cs.ChromaError, OSError) as e:
                 self.error = str(e)
         self.sets = sets
@@ -358,7 +363,7 @@ class SetEditor:
 
     # -------------------------------------------------------------- sets --
 
-    def name_problem(self, name: str, renaming: str | None = None) -> str | None:
+    def name_problem(self, name: str) -> str | None:
         name = name.strip()
         if not name:
             return "Enter a name for the set."
@@ -417,8 +422,12 @@ class SetEditor:
         doc["parameterSets"] = built
         text = json.dumps(doc, indent=4, ensure_ascii=False) + "\n"
         tmp = self.json_path.with_name(self.json_path.name + ".tmp")
-        tmp.write_text(text, encoding="utf-8")
-        os.replace(tmp, self.json_path)
+        try:
+            tmp.write_text(text, encoding="utf-8")
+            os.replace(tmp, self.json_path)
+        except OSError as e:
+            tmp.unlink(missing_ok=True)
+            raise cs.ChromaError(f"Couldn't write {self.json_path}: {e}")
         self._doc = doc
         self.sets = copy.deepcopy(built)
         self._loaded = copy.deepcopy(built)

@@ -433,6 +433,13 @@ class EditorWindow(tk.Toplevel):
             self.editor.reload_params()
             self.refresh()
 
+    def show(self) -> None:
+        """Bring the window up. Color control is locked again every time it opens."""
+        self.unlock_var.set(False)
+        self.deiconify()
+        self.lift()
+        self.focus_set()
+
     def close(self) -> None:
         if not self.confirm_discard():
             return

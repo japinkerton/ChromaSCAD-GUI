@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import time
 import unittest
+from unittest import mock
 
 from helpers import TempDirCase, cs
 
@@ -245,6 +246,30 @@ class SetEditorTests(TempDirCase):
             with self.assertRaises(cs.ChromaError):
                 ed.save()
             self.assertEqual(self.json.read_text(), text)
+
+    def test_odd_json_shapes_and_encodings_become_errors(self):
+        for data in ('{"fileFormatVersion": "1", "parameterSets": {"a": [1]}}'.encode(),
+                     '{"fileFormatVersion": "1", "parameterSets": {"a": {"LABEL_LINE_1": "café"}}}'.encode("latin-1")):
+            self.scad = self.model(SWATCH_FIXTURE)
+            self.json = self.scad.with_suffix(".json")
+            self.json.write_bytes(data)
+            ed = cp.SetEditor(self.scad)
+            self.assertIsNotNone(ed.error, data)
+            with self.assertRaises(cs.ChromaError):
+                ed.save()
+            self.assertEqual(self.json.read_bytes(), data)
+
+    def test_write_error_is_reported_and_cleaned_up(self):
+        ed = self.make({"Basic": dict(BASIC)})
+        before = self.json.read_bytes()
+        ed.set_value("Basic", "LABEL_LINE_1", "PLA")
+        with mock.patch.object(cp.os, "replace", side_effect=PermissionError("denied")):
+            with self.assertRaises(cs.ChromaError) as ctx:
+                ed.save()
+        self.assertIn("denied", str(ctx.exception))
+        self.assertEqual(self.json.read_bytes(), before)
+        self.assertEqual(sorted(p.name for p in self.tmp.iterdir()), ["model.json", "model.scad"])  # no .tmp left
+        self.assertTrue(ed.dirty)
 
     def test_changed_on_disk(self):
         ed = self.make({"a": {}})

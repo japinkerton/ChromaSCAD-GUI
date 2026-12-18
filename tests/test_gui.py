@@ -707,6 +707,20 @@ class EditorIntegrationTests(GuiCase):
         self.assertIn("unsaved", self.app.status_label.cget("text"))
         self.wait(lambda: not self.app.running)
 
+    def test_unlock_resets_when_reopened(self):
+        self.open_with_editor()
+        self.app.editor_win.unlock_var.set(True)
+        self.app.editor_win.close()
+        self.app.open_editor()
+        self.assertFalse(self.app.editor_win.unlock_var.get())
+
+    def test_editor_fault_does_not_stop_polling(self):
+        self.open_with_editor()
+        with mock.patch.object(self.app.editor_win, "file_changed", side_effect=RuntimeError("boom")):
+            self.app.poll_files()
+        pending = [self.root.tk.call("after", "info", i) for i in self.root.tk.splitlist(self.root.tk.call("after", "info"))]
+        self.assertEqual(sum("poll_files" in str(script) for script in pending), 1)
+
     def test_quit_with_unsaved_edits_can_be_cancelled(self):
         self.open_with_editor()
         self.app.editor_win.rows["SIZE"].var.set("7")

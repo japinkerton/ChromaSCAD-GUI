@@ -772,7 +772,10 @@ class App:
         delay = POLL_FILES_MS
         current = file_mtimes(self.model) if self.model else None
         if self.editor_win:
-            self.editor_win.file_changed()
+            try:
+                self.editor_win.file_changed()
+            except Exception as e:  # an editor fault must never stop file watching and auto-render
+                self.log(f"Parameter editor: {e}\n", "err")
         if self.model and not self.running and current != self.mtimes:
             if not self.auto_var.get():
                 self.pending_mtimes = None
@@ -801,9 +804,7 @@ class App:
             self.editor_win = EditorWindow(self.root, self.state, self.editor_saved)
         if not self.editor_win.editor or self.editor_win.editor.scad != self.model:
             self.editor_win.load(self.model)
-        self.editor_win.deiconify()
-        self.editor_win.lift()
-        self.editor_win.focus_set()
+        self.editor_win.show()
 
     def editor_saved(self) -> None:
         self.poll_files()  # show the saved sets now, and auto-render them when that's on
