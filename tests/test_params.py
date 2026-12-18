@@ -209,6 +209,12 @@ class SetEditorTests(TempDirCase):
         ed.reset_value("s", "LABEL_LINE_1")
         self.assertFalse(ed.differs("s", "LABEL_LINE_1"))
 
+    def test_differs_compares_numbers_by_value(self):
+        ed = self.make({"Basic": dict(BASIC)})  # SWATCH_DIAMETER "50.000000000000001", as OpenSCAD writes 50
+        self.assertFalse(ed.differs("Basic", "SWATCH_DIAMETER"))
+        ed.set_value("Basic", "SWATCH_DIAMETER", "50.5")
+        self.assertTrue(ed.differs("Basic", "SWATCH_DIAMETER"))
+
     def test_save_refuses_bad_number(self):
         ed = self.make({"Basic": dict(BASIC)})
         before = self.json.read_bytes()

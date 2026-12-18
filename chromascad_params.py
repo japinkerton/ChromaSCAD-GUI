@@ -239,6 +239,17 @@ def check_value(param: Param, value: str) -> str | None:
 # Editing parameter sets
 # --------------------------------------------------------------------------- #
 
+def same_value(param: Param, a: str, b: str) -> bool:
+    if a == b:
+        return True
+    if param.kind == "number" and is_number(a) and is_number(b):
+        return float(a) == float(b)
+    if param.kind == "vector" and check_value(param, a) is None and check_value(param, b) is None:
+        nums = [[float(x) for x in v.strip()[1:-1].split(",") if x.strip()] for v in (a, b)]
+        return nums[0] == nums[1]
+    return False
+
+
 def as_text(value) -> str:
     """A set's value as OpenSCAD stores it. Hand-written files may hold real JSON numbers or booleans."""
     if isinstance(value, bool):
@@ -341,7 +352,9 @@ class SetEditor:
         self.set_value(set_name, name, self.param(name).default)
 
     def differs(self, set_name: str, name: str) -> bool:
-        return self.values(set_name)[name] != self.param(name).default
+        """Whether the set's value isn't the default. Numbers compare by value, since OpenSCAD
+        saves 0.4 as "0.40000000000000002"."""
+        return not same_value(self.param(name), self.values(set_name)[name], self.param(name).default)
 
     # -------------------------------------------------------------- sets --
 

@@ -48,6 +48,7 @@ class EditorWindow(tk.Toplevel):
         self.editor: cp.SetEditor | None = None
         self.rows: dict[str, Row] = {}
         self.descriptions: list[ttk.Label] = []
+        self.name_width = 0
         self.set_var = tk.StringVar()
         self.unlock_var = tk.BooleanVar(value=False)
         self.hint_var = tk.StringVar()
@@ -152,6 +153,8 @@ class EditorWindow(tk.Toplevel):
         for p in params:
             sections.setdefault(p.section or UNSECTIONED, []).append(p)
         first_locked = next((p for p in params if p.locked), None)
+        # One column for the names, so every input box starts at the same place.
+        self.name_width = max((self.bold_font.measure(p.name) for p in params), default=0) + 44
         for title, members in sections.items():
             header = ttk.Frame(self.body)
             header.pack(fill="x", pady=(8, 2))
@@ -178,13 +181,17 @@ class EditorWindow(tk.Toplevel):
         frame.pack(fill="x", pady=(2, 4))
         line = ttk.Frame(frame)
         line.pack(fill="x")
-        name = ttk.Label(line, text=p.name)
+        line.columnconfigure(0, minsize=self.name_width)
+        line.columnconfigure(1, weight=1)
+        left = ttk.Frame(line)
+        left.grid(row=0, column=0, sticky="w")
+        name = ttk.Label(left, text=p.name)
         name.pack(side="left")
-        reset = ttk.Button(line, text="↺", width=2, style="Toolbutton",
+        reset = ttk.Button(left, text="↺", width=2, style="Toolbutton",
                            command=lambda: self.reset_row(p.name))
         reset.pack(side="left", padx=(2, 8))
         holder = ttk.Frame(line)
-        holder.pack(side="right", fill="x", expand=True)
+        holder.grid(row=0, column=1, sticky="ew")
         var = tk.StringVar()
         inputs: list[tk.Widget] = []
         elements: list[tk.StringVar] = []
