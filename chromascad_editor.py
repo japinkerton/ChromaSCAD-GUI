@@ -74,20 +74,25 @@ class EditorWindow(tk.Toplevel):
     # ----------------------------------------------------------------- UI --
 
     def build_ui(self) -> None:
-        top = ttk.Frame(self, padding=(8, 8, 8, 4))
+        # The set picker gets a row of its own and the buttons go under it, so both fit
+        # the narrowest window.
+        top = ttk.Frame(self, padding=(8, 8, 8, 0))
         top.pack(fill="x")
         ttk.Label(top, text="Set:").pack(side="left")
-        self.set_box = ttk.Combobox(top, textvariable=self.set_var, state="readonly", width=24)
-        self.set_box.pack(side="left", fill="x", expand=True, padx=(4, 8))
+        self.set_box = ttk.Combobox(top, textvariable=self.set_var, state="readonly", width=10)
+        self.set_box.pack(side="left", fill="x", expand=True, padx=(4, 0))
         self.set_box.bind("<<ComboboxSelected>>", lambda e: self.show_set())
-        self.delete_btn = ttk.Button(top, text="Delete", command=self.do_delete)
-        self.rename_btn = ttk.Button(top, text="Rename…", command=self.do_rename)
-        self.dup_btn = ttk.Button(top, text="Duplicate…", command=self.do_duplicate)
-        self.new_btn = ttk.Button(top, text="New", command=self.do_new)
-        for b in (self.delete_btn, self.rename_btn, self.dup_btn, self.new_btn):
-            b.pack(side="right", padx=(4, 0))
+        self.set_buttons = ttk.Frame(self, padding=(8, 4, 8, 4))
+        self.set_buttons.pack(fill="x")
+        self.new_btn = ttk.Button(self.set_buttons, text="New", command=self.do_new)
+        self.dup_btn = ttk.Button(self.set_buttons, text="Duplicate…", command=self.do_duplicate)
+        self.rename_btn = ttk.Button(self.set_buttons, text="Rename…", command=self.do_rename)
+        self.delete_btn = ttk.Button(self.set_buttons, text="Delete", command=self.do_delete)
+        for b in (self.new_btn, self.dup_btn, self.rename_btn, self.delete_btn):
+            b.pack(side="left", padx=(0, 4))
 
-        self.hint_label = ttk.Label(self, textvariable=self.hint_var, foreground=DIM, wraplength=480,
+        # Wraps to fit the narrowest window, and to the window's width once it's drawn.
+        self.hint_label = ttk.Label(self, textvariable=self.hint_var, foreground=DIM, wraplength=380,
                                     padding=(8, 0, 8, 4))
         self.hint_label.pack(fill="x")
 
@@ -115,6 +120,7 @@ class EditorWindow(tk.Toplevel):
 
     def on_canvas_resize(self, event) -> None:
         self.canvas.itemconfigure(self.body_id, width=event.width)
+        self.hint_label.configure(wraplength=max(event.width - 8, 200))
         for desc in self.descriptions:
             desc.configure(wraplength=max(event.width - 40, 120))
 
@@ -286,7 +292,7 @@ class EditorWindow(tk.Toplevel):
         self.hint_var.set(text)
         self.hint_label.configure(foreground=colour)
         if text:
-            self.hint_label.pack(fill="x", after=self.set_box.master)
+            self.hint_label.pack(fill="x", after=self.set_buttons)
         else:
             self.hint_label.pack_forget()
 

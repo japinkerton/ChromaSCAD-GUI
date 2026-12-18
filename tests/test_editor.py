@@ -189,6 +189,22 @@ class EditorTests(EditorCase):
         self.assertIn("invalid JSON", self.win.hint_var.get())
         self.assertTrue(self.win.save_btn.instate(["disabled"]))
 
+    def test_everything_fits_the_smallest_window(self):
+        long_error = "{" + "x" * 300  # a broken .json gives a long error message
+        for setup in ({"Basic": dict(BASIC)}, long_error):
+            if isinstance(setup, str):
+                self.scad.with_suffix(".json").write_text(setup)
+                self.win.load(self.scad)
+            else:
+                self.load(sets=setup)
+            self.win.deiconify()
+            for width in (int(ed.DEFAULT_GEOMETRY.split("x")[0]), self.win.minsize()[0]):
+                self.win.geometry(f"{width}x640")
+                self.root.update()
+                self.assertEqual(self.win.winfo_width(), width)
+                for child in self.win.pack_slaves():
+                    self.assertLessEqual(child.winfo_reqwidth(), width, (str(setup)[:20], width, child))
+
     def test_close_remembers_geometry(self):
         self.load(sets={"Basic": dict(BASIC)})
         self.win.deiconify()
