@@ -404,9 +404,14 @@ class EditorWindow(tk.Toplevel):
         return True
 
     def file_changed(self) -> None:
-        """The .json may have changed on disk: reload it, or ask when there are unsaved edits."""
+        """The .scad or .json may have changed on disk. A new .scad re-reads the parameters;
+        a new .json reloads, or asks first when there are unsaved edits."""
         ed = self.editor
-        if not ed or not ed.changed_on_disk():
+        if not ed:
+            return
+        if ed.scad_changed():
+            self.params_changed()
+        if not ed.changed_on_disk():
             return
         if ed.dirty and not messagebox.askyesno(
                 "ChromaSCAD", f"{ed.json_path.name} changed on disk. Reload it and discard your edits?\n\n"

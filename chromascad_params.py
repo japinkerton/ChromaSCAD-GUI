@@ -261,6 +261,7 @@ class SetEditor:
         self._loaded: dict[str, dict[str, str]] = {}
         self._doc: dict = {}
         self._stamp: int | None = None
+        self._scad_stamp: int | None = None
         self.reload()
 
     # ------------------------------------------------------------- files --
@@ -293,7 +294,20 @@ class SetEditor:
 
     def reload_params(self) -> None:
         """Re-read only the .scad's parameters, keeping the working sets."""
-        self.params = scad_params(self.scad)
+        self._scad_stamp = self.scad_stamp()
+        try:
+            self.params = scad_params(self.scad)
+        except OSError:
+            pass  # the .scad is gone or unreadable for now: keep what was read last
+
+    def scad_stamp(self) -> int | None:
+        try:
+            return self.scad.stat().st_mtime_ns
+        except OSError:
+            return None
+
+    def scad_changed(self) -> bool:
+        return self.scad_stamp() != self._scad_stamp
 
     def changed_on_disk(self) -> bool:
         return self.disk_stamp() != self._stamp

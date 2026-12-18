@@ -386,6 +386,7 @@ class App:
         self.render_no = 0
         self.compact = False
         self.pending_mtimes: tuple | None = None  # a change seen, waiting for it to settle
+        self.editor_win: EditorWindow | None = None  # the Customize window, made when first opened
 
         opts = self.state.get("options", {})
         self.threemf_var = tk.BooleanVar(value=opts.get("threemf", bool(self.cfg.get("render_combined_colors", True))))
@@ -484,6 +485,8 @@ class App:
         self.all_btn = ttk.Button(sbar, text="All", width=5, command=lambda: self.check_all(True))
         self.none_btn.pack(side="right")
         self.all_btn.pack(side="right", padx=(0, 4))
+        self.customize_btn = ttk.Button(sbar, text="Customize…", command=self.open_editor, state="disabled")
+        self.customize_btn.pack(side="right", padx=(0, 12))
         self.sets_frame = ttk.Frame(sets_box)
         self.sets_frame.pack(fill="x", pady=(4, 0))
 
@@ -567,6 +570,8 @@ class App:
         self.root.bind_all(f"<{MOD}-period>", lambda e: self.cancel())
         self.root.bind_all("<Escape>", lambda e: self.cancel())
         self.root.bind_all(f"<{MOD}-backslash>", lambda e: self.toggle_compact())
+        for key in ("e", "E"):
+            self.root.bind_all(f"<{MOD}-{key}>", lambda e: self.open_editor())
 
     def build_menu(self) -> None:
         menubar = tk.Menu(self.root)
@@ -577,6 +582,8 @@ class App:
         filem.add_separator()
         filem.add_command(label="Browse Folder…", command=self.choose_root)
         filem.add_command(label="Show Outputs in Finder", command=self.reveal)
+        filem.add_separator()
+        filem.add_command(label="Customize Parameters…", accelerator=f"{MOD_LABEL}E", command=self.open_editor)
         menubar.add_cascade(label="File", menu=filem)
         renderm = tk.Menu(menubar, tearoff=False)
         renderm.add_command(label="Render", accelerator=f"{MOD_LABEL}R", command=self.render)
@@ -684,6 +691,10 @@ class App:
                 self.select_in_tree(self.model)
             return
         path = path.expanduser().resolve()
+        if self.editor_win and path != self.model and not self.editor_win.confirm_discard():
+            if self.model:
+                self.select_in_tree(self.model)
+            return
         if path != self.model:
             self.set_vars = {}
             self.preview.clear()
@@ -703,6 +714,9 @@ class App:
         self.set_status(self.ready_text(), None)
         self.render_btn.configure(state="normal")
         self.reveal_btn.configure(state="normal")
+        self.customize_btn.configure(state="normal")
+        if self.editor_win and (not self.editor_win.editor or self.editor_win.editor.scad != path):
+            self.editor_win.load(path)
 
     def reload_model(self) -> None:
         """Re-read parameter sets and color counts, keeping checkbox choices by name."""
@@ -757,6 +771,8 @@ class App:
         self.root.after_cancel(self.poll_id)  # a direct call must not start a second timer
         delay = POLL_FILES_MS
         current = file_mtimes(self.model) if self.model else None
+        if self.editor_win:
+            self.editor_win.file_changed()
         if self.model and not self.running and current != self.mtimes:
             if not self.auto_var.get():
                 self.pending_mtimes = None
@@ -776,6 +792,21 @@ class App:
     def update_set_count(self) -> None:
         if self.tree.exists(str(self.model)):
             self.tree.set(str(self.model), "sets", set_count_label(self.model))
+
+    def open_editor(self) -> None:
+        """Show the Customize window for the open model."""
+        if not self.model:
+            return
+        if not self.editor_win:
+            self.editor_win = EditorWindow(self.root, self.state, self.editor_saved)
+        if not self.editor_win.editor or self.editor_win.editor.scad != self.model:
+            self.editor_win.load(self.model)
+        self.editor_win.deiconify()
+        self.editor_win.lift()
+        self.editor_win.focus_set()
+
+    def editor_saved(self) -> None:
+        self.poll_files()  # show the saved sets now, and auto-render them when that's on
 
     def auto_toggled(self) -> None:
         self.pending_mtimes = None
@@ -888,7 +919,10 @@ class App:
         self.cancelled = False
         self.started = time.monotonic()
         self.progress.configure(value=0, maximum=1)
-        self.set_status("Rendering…", None)
+        if self.editor_win and self.editor_win.editor and self.editor_win.editor.dirty:
+            self.set_status("Rendering… (unsaved changes in the editor aren't included)", WARN)
+        else:
+            self.set_status("Rendering…", None)
         self.render_btn.configure(state="disabled")
         self.cancel_btn.configure(state="normal")
         threading.Thread(target=self.read_output, args=(self.proc,), daemon=True).start()
@@ -1082,6 +1116,10 @@ class App:
     # --------------------------------------------------------------- quit --
 
     def quit(self) -> None:
+        if self.editor_win:
+            if not self.editor_win.confirm_discard():
+                return
+            self.editor_win.remember_geometry()
         if self.running:
             if not messagebox.askyesno("ChromaSCAD", "A render is still running. Stop it and quit?"):
                 return

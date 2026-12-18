@@ -26,6 +26,7 @@ except ImportError:
     HAVE_TK = False
 
 if HAVE_TK:
+    import chromascad_editor as ed
     import chromascad_gui as g
 
 
@@ -606,6 +607,112 @@ def pv_pixel(pic, x, y):
 
 def sample(pic):
     return [(x, y) for y in range(0, pic.height, 3) for x in range(0, pic.width, 3)]
+
+
+class EditorIntegrationTests(GuiCase):
+    def setUp(self) -> None:
+        super().setUp()
+        # Any unsaved-changes prompt left at the end of a test answers "Discard".
+        patcher = mock.patch.object(ed.messagebox, "askyesnocancel", return_value=False)
+        self.ask_discard = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def tearDown(self) -> None:
+        self.ask_discard.return_value = False  # a test may have answered Cancel; quit must go through
+        super().tearDown()
+
+    def open_with_editor(self, sets: dict | None = None, name: str = "model.scad"):
+        scad = self.model(THREE_COLORS, name=name, sets={"a": {}} if sets is None else sets)
+        self.open(scad)
+        self.app.open_editor()
+        self.pump(0.05)
+        return scad
+
+    def test_customize_opens_editor_on_open_model(self):
+        scad = self.open_with_editor()
+        self.assertEqual(self.app.editor_win.editor.scad, scad)
+        for key in ("e", "E"):
+            self.assertTrue(self.root.bind_all(f"<{g.MOD}-{key}>"), key)
+
+    def test_editor_follows_model_switch(self):
+        self.open_with_editor()
+        other = self.model(THREE_COLORS, name="other.scad", sets={"x": {}})
+        self.app.open_model(other)
+        self.assertEqual(self.app.editor_win.editor.scad, other)
+        self.assertEqual(self.app.editor_win.set_var.get(), "x")
+
+    def test_model_switch_with_unsaved_edits_can_be_cancelled(self):
+        scad = self.open_with_editor()
+        self.app.editor_win.rows["SIZE"].var.set("7")
+        other = self.model(THREE_COLORS, name="other.scad", sets={"x": {}})
+        self.ask_discard.return_value = None
+        self.app.open_model(other)
+        self.assertEqual(self.app.model, scad)
+        self.assertEqual(self.app.editor_win.editor.scad, scad)
+        self.assertTrue(self.app.editor_win.editor.dirty)
+
+    def test_save_updates_set_list(self):
+        self.open_with_editor()
+        with mock.patch.object(ed.simpledialog, "askstring", return_value="fresh"):
+            self.app.editor_win.do_new()
+        self.assertTrue(self.app.editor_win.do_save())
+        self.assertEqual(list(self.app.set_vars), ["a", "fresh"])
+
+    def write_sets(self, scad, sets: dict) -> None:
+        time.sleep(0.05)  # make sure the file's modification time changes
+        scad.with_suffix(".json").write_text(json.dumps({"fileFormatVersion": "1", "parameterSets": sets}),
+                                             encoding="utf-8")
+
+    def test_external_change_without_edits_reloads(self):
+        scad = self.open_with_editor()
+        self.write_sets(scad, {"a": {"SIZE": "4"}})
+        with mock.patch.object(ed.messagebox, "askyesno") as ask:
+            self.app.poll_files()
+        ask.assert_not_called()
+        self.assertEqual(self.app.editor_win.rows["SIZE"].var.get(), "4")
+
+    def test_external_change_with_edits_asks(self):
+        scad = self.open_with_editor()
+        self.app.editor_win.rows["SIZE"].var.set("7")
+        self.write_sets(scad, {"a": {"SIZE": "4"}})
+        with mock.patch.object(ed.messagebox, "askyesno", return_value=False) as ask:
+            self.app.poll_files()
+            self.app.poll_files()
+        ask.assert_called_once()
+        self.assertEqual(self.app.editor_win.rows["SIZE"].var.get(), "7")
+        self.assertTrue(self.app.editor_win.editor.dirty)
+
+    def test_own_save_is_not_external(self):
+        self.open_with_editor()
+        self.app.editor_win.rows["SIZE"].var.set("7")
+        with mock.patch.object(ed.messagebox, "askyesno") as ask:
+            self.assertTrue(self.app.editor_win.do_save())
+            self.app.poll_files()
+        ask.assert_not_called()
+
+    def test_scad_change_updates_editor_params(self):
+        scad = self.open_with_editor()
+        self.app.editor_win.rows["SIZE"].var.set("7")
+        time.sleep(0.05)
+        scad.write_text("EXTRA = 1;\n" + THREE_COLORS, encoding="utf-8")
+        self.app.poll_files()
+        self.assertIn("EXTRA", self.app.editor_win.rows)
+        self.assertEqual(self.app.editor_win.rows["SIZE"].var.get(), "7")
+
+    @needs_openscad
+    def test_render_with_unsaved_edits_warns(self):
+        self.open_with_editor()
+        self.app.editor_win.rows["SIZE"].var.set("7")
+        self.app.render()
+        self.assertIn("unsaved", self.app.status_label.cget("text"))
+        self.wait(lambda: not self.app.running)
+
+    def test_quit_with_unsaved_edits_can_be_cancelled(self):
+        self.open_with_editor()
+        self.app.editor_win.rows["SIZE"].var.set("7")
+        self.ask_discard.return_value = None
+        self.app.quit()
+        self.assertTrue(self.root.winfo_exists())
 
 
 if __name__ == "__main__":

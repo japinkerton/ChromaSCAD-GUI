@@ -139,8 +139,9 @@ If an OpenSCAD Customizer parameter-set file (`model.json`) sits next to
 `model.scad`, ChromaSCAD renders every set in it. Each set gets its own output
 folder. Without a JSON file, the model renders once with its own default values.
 
-Save sets from OpenSCAD's Customizer panel, or write the file by hand. All values
-are strings:
+Save sets from OpenSCAD's Customizer panel, from ChromaSCAD's own editor (see
+[Editing parameter sets](#editing-parameter-sets)), or write the file by hand. All
+values are strings:
 
 ```json
 {
@@ -210,6 +211,31 @@ A save made during a render starts one more render when the current one
 finishes. Files the model pulls in with `include` or `use` aren't watched, so
 after editing one of those, click **Render** yourself.
 
+### Editing parameter sets
+
+Click **Customize…** above the set list (or press ⌘E / Ctrl+E, or choose **File ▸
+Customize Parameters…**) to edit the open model's parameter sets without opening
+OpenSCAD. The editor works like OpenSCAD's Customizer panel. It reads the
+parameters, their help comments, their `/* [Section] */` groups, and their
+dropdown and range hints straight from the `.scad`.
+
+- Pick a set at the top, and change its values below. Changed values are shown in
+  bold, and **↺** puts one back to the model's default.
+- **New** makes a set from the model's defaults. **Duplicate…** copies the selected
+  set, and **Rename…** and **Delete** do what they say. A model must keep at least one set.
+- **Save** (⌘S / Ctrl+S) writes the same `model.json` OpenSCAD uses, so the file
+  still opens in OpenSCAD. Values you didn't change are kept exactly as they were.
+  The main window picks the save up right away, and **Auto-render on save** renders
+  it. You can also press ⌘R / Ctrl+R from the editor. Renders always use what's
+  saved.
+- The color-control parameters (`CC_COLOR_COUNT`, `CC_COLOR`, and anything else
+  named `CC_…`) are locked, because changing them by accident breaks the color
+  split. Tick **Unlock color control** when you do need to change one, for example
+  after switching a model between one and two colors.
+- If you have unsaved changes when you close the editor, switch models, or quit,
+  ChromaSCAD asks first. If the `.json` is saved elsewhere (for example in OpenSCAD)
+  while you have unsaved changes, it asks before replacing your edits.
+
 **Compact view** shrinks the window to just the model name, the **Render** button,
 the **Auto-render on save** checkbox, a short log, and the preview. With auto-render on, it
 makes a handy companion panel beside OpenSCAD while you work. Click **Full view**
@@ -221,6 +247,8 @@ to go back. The GUI reopens in whichever view you used last.
 | Open a model | ⌘O | Ctrl+O |
 | Cancel the render | ⌘. or Esc | Ctrl+. or Esc |
 | Toggle compact view | ⌘\\ | Ctrl+\\ |
+| Edit parameter sets | ⌘E | Ctrl+E |
+| Save parameter sets (in the editor) | ⌘S | Ctrl+S |
 
 The window size, options, browse folder, and recent files are remembered between
 sessions, in `gui_state.json`:
