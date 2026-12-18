@@ -401,22 +401,34 @@ class PreviewPaneTests(GuiCase):
         self.assertIsNone(self.pane.picture)
         self.assertEqual(self.pane.note_var.get(), "Nothing rendered yet.")
 
-    def test_picker_lists_rendered_sets_and_keeps_choice(self):
+    def test_select_keeps_choice_across_renders(self):
         self.pane.show(self.plans(("a", "b")))
         self.settled()
-        self.assertEqual(self.pane.set_names, ["a", "b"])
-        self.assertTrue(self.pane.picker.winfo_ismapped())
-        self.pane.picker.set("b")
-        self.pane.picker.event_generate("<<ComboboxSelected>>")
+        self.assertEqual(self.pane.current, "a")
+        self.pane.select("b")
         self.settled()
         self.pane.show(self.plans(("a", "b", "c")))
         self.settled()
-        self.assertEqual(self.pane.set_names, ["a", "b", "c"])
-        self.assertEqual(self.pane.picker.get(), "b")
+        self.assertEqual(self.pane.current, "b")
+        self.assertIsNotNone(self.pane.picture)
         self.pane.show(self.plans(("a",)))
         self.settled()
-        self.assertEqual(self.pane.picker.get(), "a")
-        self.assertFalse(self.pane.picker.winfo_ismapped())  # one set: no picker
+        self.assertEqual(self.pane.current, "a")
+
+    def test_selecting_an_unrendered_set_says_so(self):
+        self.pane.show(self.plans(("a",)))
+        self.settled()
+        self.pane.select("zzz")
+        self.settled()
+        self.assertEqual(self.pane.current, "zzz")
+        self.assertIsNone(self.pane.picture)
+        self.assertEqual(self.pane.canvas.find_all(), ())
+        self.assertEqual(self.pane.note_var.get(), g.PreviewPane.NOT_RENDERED)
+
+    def test_select_before_any_render(self):
+        self.pane.select("a")
+        self.settled()
+        self.assertEqual(self.pane.note_var.get(), g.PreviewPane.NOT_RENDERED)
 
     def test_swatch_click_hides_part(self):
         self.pane.show(self.plans())

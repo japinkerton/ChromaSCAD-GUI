@@ -157,18 +157,20 @@ def file_mtimes(scad: Path) -> tuple:
 # --------------------------------------------------------------------------- #
 
 class PreviewPane(ttk.Frame):
-    """A still picture of the last render's output for one parameter set, with a
-    set picker and a swatch per color that hides or shows that part."""
+    """A still picture of the last render's output for the parameter set the
+    window selects, with a swatch per color that hides or shows that part."""
 
     MIN_SIZE = 40  # below this many pixels either way, don't draw
     RESIZE_MS = 200
     NOTHING = "Nothing rendered yet."
+    NOT_RENDERED = "This set hasn't been rendered yet."
 
     def __init__(self, master: tk.Misc, root: tk.Misc):
         super().__init__(master)
         self.root = root
         self.plans: dict[str, cs.SetPlan] = {}
         self.set_names: list[str] = []
+        self.current = ""  # the set being shown
         self.cache: dict[str, dict] = {}  # set name -> parts, for this render
         self.hidden: set[int] = set()
         self.picture: pv.Picture | None = None
@@ -186,8 +188,6 @@ class PreviewPane(ttk.Frame):
 
         head = ttk.Frame(self)
         head.pack(fill="x")
-        self.picker = ttk.Combobox(head, state="readonly", width=16)
-        self.picker.bind("<<ComboboxSelected>>", lambda e: self.redraw())
         self.note_var = tk.StringVar(value=self.NOTHING)
         ttk.Label(head, textvariable=self.note_var, foreground=DIM, anchor="e").pack(
             side="right", fill="x", expand=True)
@@ -203,20 +203,20 @@ class PreviewPane(ttk.Frame):
     # ------------------------------------------------------ called by App --
 
     def show(self, plans: list[cs.SetPlan], since: float | None = None) -> None:
-        """A new render finished: preview its sets, keeping the chosen set by name.
+        """A new render finished: preview its sets, keeping the current set by name.
         since is when the render started; older files aren't its output."""
         self.since = since
         self.plans = {p.name: p for p in plans}
         self.set_names = list(self.plans)
         self.cache = {}
         self.stale = False
-        current = self.picker.get()
-        self.picker.configure(values=self.set_names)
-        self.picker.set(current if current in self.plans else (self.set_names[0] if self.set_names else ""))
-        if len(self.set_names) > 1:
-            self.picker.pack(side="left")
-        else:
-            self.picker.pack_forget()
+        if self.current not in self.plans:
+            self.current = self.set_names[0] if self.set_names else ""
+        self.redraw()
+
+    def select(self, name: str) -> None:
+        """Show this set; if the last render didn't make it, say so."""
+        self.current = name
         self.redraw()
 
     def mark_stale(self) -> None:
@@ -230,9 +230,7 @@ class PreviewPane(ttk.Frame):
         self.hidden = set()
         self.picture = self.image = None
         self.stale = False
-        self.picker.set("")
-        self.picker.configure(values=[])
-        self.picker.pack_forget()
+        self.current = ""
         self.canvas.delete("all")
         self.build_swatches({})
         self.note_var.set(self.NOTHING)
@@ -241,12 +239,19 @@ class PreviewPane(ttk.Frame):
 
     def redraw(self) -> None:
         self.generation += 1
-        name = self.picker.get()
+        name = self.current
         plan = self.plans.get(name)
         width, height = self.canvas.winfo_width(), self.canvas.winfo_height()
         if not self.canvas.winfo_ismapped():
             width = height = 0  # squeezed out of view: its reported size is stale
         self.requested_size = (width, height)
+        if plan is None and name:  # a set the last render didn't make: say so, show nothing
+            self.shown_generation = self.generation
+            self.canvas.delete("all")
+            self.picture = self.image = None
+            self.build_swatches({})
+            self.note_var.set(self.NOT_RENDERED)
+            return
         if plan is None or width < self.MIN_SIZE or height < self.MIN_SIZE:
             self.shown_generation = self.generation
             if plan is not None:  # no room now; drop the old picture so it can't pass for this one
@@ -352,7 +357,7 @@ class PreviewPane(ttk.Frame):
             sw.create_rectangle(1, 1, 13, 13, outline="#555555", fill=fill)
 
     def toggle(self, color: int) -> None:
-        if self.cache.get(self.picker.get(), {}).get(color) is None:
+        if self.cache.get(self.current, {}).get(color) is None:
             return  # an empty color has nothing to hide
         self.hidden ^= {color}
         self.paint_swatch(color, False)
