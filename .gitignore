@@ -20,3 +20,6 @@ desktop.ini
 *~
 .vscode/
 .idea/
+
+# Self-contained app built by macos/build_app.sh
+dist/

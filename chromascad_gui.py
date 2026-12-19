@@ -42,16 +42,7 @@ CLI = SCRIPT_DIR / "chromascad.py"
 DEFAULT_ROOT = Path.home()  # first-run browse folder; File ▸ Browse Folder… changes it
 
 
-def state_dir() -> Path:
-    """Per-user settings folder in each platform's usual place."""
-    if MAC:
-        return Path.home() / "Library" / "Application Support" / "ChromaSCAD"
-    if WINDOWS:
-        return Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming") / "ChromaSCAD"
-    return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "chromascad"
-
-
-STATE_PATH = state_dir() / "gui_state.json"
+STATE_PATH = cs.user_dir() / "gui_state.json"
 MAX_RECENT = 10
 POLL_FILES_MS = 1500  # how often to check the open model / JSON for edits
 SETTLE_MS = 500  # auto-render waits until a saved file has stopped changing for this long

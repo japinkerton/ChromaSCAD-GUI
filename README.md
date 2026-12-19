@@ -184,10 +184,25 @@ python3 chromascad_gui.py [model.scad]   # macOS
 python chromascad_gui.py [model.scad]    # Windows
 ```
 
-Keep `ChromaSCAD.app` in the ChromaSCAD folder. To start it from the Dock, drag
-it there from the folder; don't move the app itself. `ChromaSCAD.command` does
-the same in a Terminal window, which is handy when the app won't start and you
-want to see why. The app also writes errors to `~/Library/Logs/ChromaSCAD.log`.
+Keep `ChromaSCAD.app` in the ChromaSCAD folder: it runs the code next to it. To
+start it from the Dock, drag it there from the folder; don't move the app itself.
+
+**An app you can move anywhere (macOS):** build one that carries its own copy of
+ChromaSCAD, then put it in Applications, the Dock, or on another Mac:
+
+```
+zsh macos/build_app.sh                 # makes dist/ChromaSCAD.app
+zsh macos/build_app.sh /Applications   # or builds it straight into Applications
+```
+
+It still needs Python 3.10 or newer with Tk on the Mac. The copy is a snapshot,
+so after you update ChromaSCAD, run the script again; it replaces the old app.
+Settings you want to keep belong in your own `config.json` (see
+[Configuration](#configuration)), not in the app.
+
+`ChromaSCAD.command` starts the GUI in a Terminal window, which is handy when the
+app won't start and you want to see why. The app also writes errors to
+`~/Library/Logs/ChromaSCAD.log`.
 
 1. **Pick a model** in the file browser on the left. The **Sets** column shows how
    many parameter sets each model has. **Folder…** changes the folder being
@@ -381,9 +396,21 @@ control only sees real changes.
 
 ## Configuration
 
-`config.json`, in the ChromaSCAD folder, sets the command-line defaults. Options
-on the command line override it. The GUI's own options take priority too, but it
-still uses `openscad_path`.
+`config.json` sets the command-line defaults. Options on the command line
+override it. The GUI's own options take priority too, but it still uses
+`openscad_path`.
+
+ChromaSCAD reads two `config.json` files, if they exist: the one in the
+ChromaSCAD folder, then your own in the settings folder below. A key in your own
+file wins. Use your own file for settings that should outlast an update or a
+rebuilt app:
+
+- **macOS:** `~/Library/Application Support/ChromaSCAD/config.json`
+- **Windows:** `%APPDATA%\ChromaSCAD\config.json`
+- **Linux:** `~/.config/chromascad/config.json`
+
+It only needs the keys you want to change, for example
+`{ "openscad_path": "/Applications/OpenSCAD-Nightly.app/Contents/MacOS/OpenSCAD" }`.
 
 | Key | Meaning |
 |---|---|

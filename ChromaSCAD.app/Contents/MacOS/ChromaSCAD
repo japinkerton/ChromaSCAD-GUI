@@ -1,12 +1,15 @@
 #!/bin/zsh
-# Opens the ChromaSCAD GUI without a Terminal window. The app sits in the
-# ChromaSCAD folder, next to chromascad_gui.py.
+# Opens the ChromaSCAD GUI without a Terminal window. A copy built with
+# macos/build_app.sh carries the code in Contents/Resources/app and can go
+# anywhere; the app in the ChromaSCAD folder runs the code next to it.
 #
 # An app opened from Finder doesn't get your shell's PATH, so look for Python
 # in the usual install places and use the first one that is 3.10 or newer and
 # has Tk. Errors go to ~/Library/Logs/ChromaSCAD.log.
 
-folder="${0:A:h:h:h:h}"
+bundle="${0:A:h:h:h}"
+folder="$bundle/Contents/Resources/app"
+[[ -f "$folder/chromascad_gui.py" ]] || folder="${bundle:h}"
 log="$HOME/Library/Logs/ChromaSCAD.log"
 
 alert() {
@@ -25,7 +28,7 @@ xattr -dr com.apple.quarantine <the ChromaSCAD folder>
 
 and open ChromaSCAD again." ;;
         *)
-            alert "ChromaSCAD.app has to stay in the ChromaSCAD folder, next to chromascad_gui.py." ;;
+            alert "ChromaSCAD.app has to stay in the ChromaSCAD folder, next to chromascad_gui.py. To have one you can move anywhere, run: zsh macos/build_app.sh" ;;
     esac
 fi
 

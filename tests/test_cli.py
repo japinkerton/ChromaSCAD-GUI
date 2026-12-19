@@ -47,6 +47,48 @@ class ParamSetTests(TempDirCase):
             cs.load_param_sets(scad)
 
 
+class ConfigTests(TempDirCase):
+    """config.json is read from the ChromaSCAD folder, then from the per-user folder,
+    whose keys win. The app on macOS carries its own copy of the folder, so settings
+    that should survive rebuilding it go in the per-user file."""
+
+    def load(self, folder=None, user=None):
+        paths = []
+        for name, text in (("folder", folder), ("user", user)):
+            path = self.tmp / name / "config.json"
+            if text is not None:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+            paths.append(path)
+        with mock.patch.object(cs, "config_paths", return_value=paths):
+            return cs.load_config()
+
+    def test_defaults_when_neither_file_exists(self):
+        self.assertEqual(self.load(), cs.DEFAULT_CONFIG)
+
+    def test_folder_file_alone(self):
+        self.assertEqual(self.load(folder='{"jobs": 3}')["jobs"], 3)
+
+    def test_user_file_alone(self):
+        self.assertEqual(self.load(user='{"merge_sets": true}')["merge_sets"], True)
+
+    def test_user_file_wins_key_by_key(self):
+        cfg = self.load(folder='{"jobs": 3, "openscad_path": "/a"}', user='{"openscad_path": "/b"}')
+        self.assertEqual((cfg["jobs"], cfg["openscad_path"]), (3, "/b"))
+
+    def test_bad_json_names_the_file(self):
+        with self.assertRaises(cs.ChromaError) as caught:
+            self.load(folder='{"jobs": 3}', user="{oops")
+        self.assertIn(str(self.tmp / "user" / "config.json"), str(caught.exception))
+
+    def test_config_paths_are_the_folder_then_the_user_folder(self):
+        self.assertEqual(cs.config_paths(), [cs.SCRIPT_DIR / "config.json", cs.user_dir() / "config.json"])
+
+    def test_user_folder_on_macos(self):
+        with mock.patch.object(cs.sys, "platform", "darwin"):
+            self.assertEqual(cs.user_dir(), Path.home() / "Library" / "Application Support" / "ChromaSCAD")
+
+
 class ColorCountTests(TempDirCase):
     def test_scad_default(self):
         self.assertEqual(cs.scad_default_color_count(self.model(THREE_COLORS)), 3)

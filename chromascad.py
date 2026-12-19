@@ -65,14 +65,29 @@ class ChromaError(Exception):
 # Configuration & discovery
 # --------------------------------------------------------------------------- #
 
+def user_dir() -> Path:
+    """Per-user settings folder in each platform's usual place."""
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "ChromaSCAD"
+    if os.name == "nt":
+        return Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming") / "ChromaSCAD"
+    return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "chromascad"
+
+
+def config_paths() -> list[Path]:
+    """The config.json files read, in order; a later file's keys win. The per-user one
+    survives rebuilding ChromaSCAD.app, which carries its own copy of this folder."""
+    return [SCRIPT_DIR / "config.json", user_dir() / "config.json"]
+
+
 def load_config() -> dict:
     cfg = dict(DEFAULT_CONFIG)
-    path = SCRIPT_DIR / "config.json"
-    if path.exists():
-        try:
-            cfg.update(json.loads(path.read_text(encoding="utf-8")))
-        except json.JSONDecodeError as e:
-            raise ChromaError(f"{path}: invalid JSON ({e})")
+    for path in config_paths():
+        if path.exists():
+            try:
+                cfg.update(json.loads(path.read_text(encoding="utf-8")))
+            except json.JSONDecodeError as e:
+                raise ChromaError(f"{path}: invalid JSON ({e})")
     return cfg
 
 
