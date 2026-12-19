@@ -178,6 +178,24 @@ class StlAnd3mfTests(TempDirCase):
         verts, faces = cs.read_stl(stl)
         self.assertEqual((len(verts), len(faces)), (4, 2))
 
+    def test_binary_stl_merges_points_equal_to_five_decimals(self):
+        # 0.0, -0.0 and 0.000001 are different bytes but the same point to 5 decimals.
+        stl = self.tmp / "a.stl"
+        binary_stl(stl, [((0.0, 0, 0), (1, 0, 0), (1, 1, 0)),
+                         ((-0.0, 0, 0), (1, 1, 0), (0, 1, 0)),
+                         ((0.000001, 0, 0), (0, 1, 0), (0, 1, 1))])
+        verts, faces = cs.read_stl(stl)
+        self.assertEqual(len(verts), 5)
+        self.assertEqual([f[0] for f in faces], [0, 0, 0])
+        self.assertEqual(verts[0], (0.0, 0.0, 0.0))
+
+    def test_binary_stl_vertex_order_is_first_seen(self):
+        stl = self.tmp / "a.stl"
+        binary_stl(stl, [((2, 0, 0), (0, 3, 0), (0, 0, 4)), ((0, 0, 4), (0, 3, 0), (5, 5, 5))])
+        verts, faces = cs.read_stl(stl)
+        self.assertEqual(verts, [(2, 0, 0), (0, 3, 0), (0, 0, 4), (5, 5, 5)])
+        self.assertEqual(faces, [(0, 1, 2), (2, 1, 3)])
+
     def test_degenerate_triangles_are_dropped(self):
         stl = self.tmp / "a.stl"
         binary_stl(stl, SQUARE + [((0, 0, 0), (0, 0, 0), (1, 1, 0))])
