@@ -17,7 +17,8 @@ combined **3MF** that loads as a single object with one part per color.
   sets, ChromaSCAD renders every set, or just the ones you pick. It can also put
   every set in one 3MF, each as its own object, ready to print together.
 - **GUI or command line.** Browse to a model and re-render with one click, or
-  have it re-render every time you save in OpenSCAD. Or script it from a terminal. Both produce identical files.
+  have it re-render every time you save in OpenSCAD. Or script it from a
+  terminal. Both produce identical files.
 - **Fast.** Colors and sets render in parallel, one OpenSCAD process per CPU core.
 - **Nothing extra to install.** ChromaSCAD needs only Python and OpenSCAD.
 
@@ -189,14 +190,16 @@ python chromascad_gui.py [model.scad]    # Windows
      (how many renders run at once).
 4. **Click Render** at the top right. The button shows how many sets are ticked,
    and turns into **Cancel** while the render runs. Edit the model in OpenSCAD and
-   click **Render** again as often as you like. Every render re-reads the `.scad` and `.json` files, so changes and
-   new sets are picked up automatically. Or tick **Auto-render on save** (also in
-   the **Render** menu), and every save in OpenSCAD renders the model for you.
+   click **Render** again as often as you like. Every render re-reads the `.scad`
+   and `.json` files, so changes and new sets are picked up automatically. Or tick
+   **Auto-render on save** (also in the **Render** menu), and every save in
+   OpenSCAD renders the model for you.
 5. **Click Show outputs** in the status bar to open the output folder.
 
 **Preview** shows a still picture of what was just rendered, in the middle of the
-window, so you can check the output before opening it in a slicer. It draws the files the
-render wrote, one part per color, from a fixed view above and to the front right.
+window, so you can check the output before opening it in a slicer. It draws the
+files the render wrote, one part per color, from a fixed view above and to the
+front right.
 The colors are the ones each part gets in the 3MF (color 1 red, 2 blue, 3 yellow,
 and so on), not the colors in your model. A few things to know:
 
@@ -232,7 +235,8 @@ dropdown and range hints straight from the `.scad`.
 - Pick a set at the top, and change its values below. Changed values are shown in
   bold, and **↺** puts one back to the model's default.
 - **New** makes a set from the model's defaults. **Duplicate…** copies the selected
-  set, and **Rename…** and **Delete** do what they say. A model must keep at least one set.
+  set, and **Rename…** and **Delete** do what they say. A model must keep at least
+  one set.
 - **Save** (⌘S / Ctrl+S) writes the same `model.json` OpenSCAD uses, so the file
   still opens in OpenSCAD. Values you didn't change are kept exactly as they were.
   The main window picks the save up right away, and **Auto-render on save** renders
@@ -242,8 +246,9 @@ dropdown and range hints straight from the `.scad`.
   named `CC_…`) are locked, because changing them by accident breaks the color
   split. Tick **Unlock color control** when you do need to change one, for example
   after switching a model between one and two colors.
-- If you have unsaved changes when you close the editor, switch models, or quit,
-  ChromaSCAD asks first. If the `.json` is saved elsewhere (for example in OpenSCAD)
+- **Close** (or the window's own close button) puts the editor away. If you have
+  unsaved changes when you close the editor, switch models, or quit, ChromaSCAD
+  asks first. If the `.json` is saved elsewhere (for example in OpenSCAD)
   while you have unsaved changes, it asks before replacing your edits.
 
 **Compact view** (the **Compact view** button in the status bar, or **View ▸
@@ -344,9 +349,9 @@ examples/
 - Set names are adjusted where needed to make safe file names on every system.
 
 **In the slicer:** open a set's 3MF and you'll see one object made of one part per
-color, already aligned. The all-sets 3MF has one such object per set. Assign a filament to each part and slice. The parts are
-named `color_1`, `color_2`, and so on, though some slicers show the object's name
-for every part instead.
+color, already aligned. The all-sets 3MF has one such object per set. Assign a
+filament to each part and slice. The parts are named `color_1`, `color_2`, and so
+on, though some slicers show the object's name for every part instead.
 
 **When something goes wrong:**
 
@@ -406,7 +411,8 @@ on your PATH, then in the standard install locations:
   looks for OpenSCAD in `/usr/bin`, `/usr/local/bin`, and `/snap/bin`, keeps GUI
   settings in `~/.config/chromascad/`, and needs `python3-tk` or `python3-tkinter`
   for the GUI. It hasn't been tested there, though, and Flatpak and AppImage
-  installs of OpenSCAD aren't found automatically.
+  installs of OpenSCAD aren't found automatically. With Tk 8.6, the mouse wheel
+  doesn't scroll the set list or the editor; use their scrollbars.
 
 ## Contributing
 
