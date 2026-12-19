@@ -1,0 +1,51 @@
+#!/bin/zsh
+# Opens the ChromaSCAD GUI without a Terminal window. The app sits in the
+# ChromaSCAD folder, next to chromascad_gui.py.
+#
+# An app opened from Finder doesn't get your shell's PATH, so look for Python
+# in the usual install places and use the first one that is 3.10 or newer and
+# has Tk. Errors go to ~/Library/Logs/ChromaSCAD.log.
+
+folder="${0:A:h:h:h:h}"
+log="$HOME/Library/Logs/ChromaSCAD.log"
+
+alert() {
+    /usr/bin/osascript -e 'on run {msg}' \
+        -e 'display alert "ChromaSCAD can'\''t start" message msg as critical' \
+        -e 'end run' "$1" >/dev/null 2>&1
+    exit 1
+}
+
+if [[ ! -f "$folder/chromascad_gui.py" ]]; then
+    case "$folder" in
+        */AppTranslocation/*)
+            alert "macOS is running ChromaSCAD from a temporary copy, away from its other files. Quit, then in Terminal run:
+
+xattr -dr com.apple.quarantine <the ChromaSCAD folder>
+
+and open ChromaSCAD again." ;;
+        *)
+            alert "ChromaSCAD.app has to stay in the ChromaSCAD folder, next to chromascad_gui.py." ;;
+    esac
+fi
+
+candidates=(
+    /Library/Frameworks/Python.framework/Versions/Current/bin/python3
+    /Library/Frameworks/Python.framework/Versions/3.*/bin/python3(NnOn)
+    /opt/homebrew/bin/python3
+    /usr/local/bin/python3
+)
+# Apple's /usr/bin/python3 is a placeholder that asks to install the developer
+# tools unless they're already installed.
+/usr/bin/xcode-select -p >/dev/null 2>&1 && candidates+=(/usr/bin/python3)
+
+for py in $candidates; do
+    [[ -x "$py" ]] || continue
+    if "$py" -c 'import sys, tkinter; sys.exit(sys.version_info < (3, 10))' >/dev/null 2>&1; then
+        cd "$folder" || alert "Can't open the folder $folder."
+        print -r -- "--- $(date): $py" >> "$log"
+        exec "$py" chromascad_gui.py "$@" 2>> "$log"
+    fi
+done
+
+alert "ChromaSCAD needs Python 3.10 or newer with Tk. Install it from python.org, then open ChromaSCAD again."

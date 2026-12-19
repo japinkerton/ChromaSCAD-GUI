@@ -55,6 +55,16 @@ git clone https://github.com/japinkerton/ChromaSCAD-GUI.git
 
 There's nothing to build or install. Keep the files together in one folder.
 
+**macOS:** if you downloaded the ZIP, macOS blocks `ChromaSCAD.app` the first
+time you open it, because it isn't signed. Right-click it, choose **Open**, then
+**Open** again. If it then says it's running from a temporary copy, run this in
+Terminal and open it again (drag the ChromaSCAD folder onto the window to fill in
+its path):
+
+```
+xattr -dr com.apple.quarantine <the ChromaSCAD folder>
+```
+
 **Windows:** files downloaded from the internet are marked as blocked, so Windows
 shows a security warning the first time you double-click `ChromaSCAD.bat`. To
 clear it, right-click the file, choose **Properties**, and tick **Unblock**. To
@@ -66,7 +76,7 @@ Get-ChildItem -Recurse | Unblock-File
 
 ## Quick start
 
-1. Start the GUI: double-click `ChromaSCAD.command` (macOS) or `ChromaSCAD.bat` (Windows).
+1. Start the GUI: double-click `ChromaSCAD.app` (macOS) or `ChromaSCAD.bat` (Windows).
 2. Click **Folder…**, choose the ChromaSCAD folder, and select `examples/demo.scad`
    in the file browser.
 3. Click **Render**.
@@ -166,13 +176,18 @@ including `CC_COLOR`. That's normal.
 
 ## Using the GUI
 
-Start it by double-clicking `ChromaSCAD.command` (macOS) or `ChromaSCAD.bat`
+Start it by double-clicking `ChromaSCAD.app` (macOS) or `ChromaSCAD.bat`
 (Windows), or from a terminal:
 
 ```
 python3 chromascad_gui.py [model.scad]   # macOS
 python chromascad_gui.py [model.scad]    # Windows
 ```
+
+Keep `ChromaSCAD.app` in the ChromaSCAD folder. To start it from the Dock, drag
+it there from the folder; don't move the app itself. `ChromaSCAD.command` does
+the same in a Terminal window, which is handy when the app won't start and you
+want to see why. The app also writes errors to `~/Library/Logs/ChromaSCAD.log`.
 
 1. **Pick a model** in the file browser on the left. The **Sets** column shows how
    many parameter sets each model has. **Folder…** changes the folder being
