@@ -254,6 +254,21 @@ class RenderTests(GuiCase):
         self.render()
         self.assertTrue(self.app.log_open)
 
+    def test_failure_keeps_a_dragged_log_height(self):
+        self.open(self.model(FAILING_COLOR_2))
+        self.root.deiconify()
+        self.root.geometry("860x640")
+        self.app.toggle_log(); self.pump(0.3)
+        fitted = self.app.vpanes.sashpos(0)
+        dragged = self.app.vpanes.sashpos(0, fitted - 60)  # the user drags the log taller
+        self.pump(0.3)
+        self.assertNotEqual(dragged, fitted)
+        self.assertEqual(self.app.vpanes.sashpos(0), dragged)
+        self.render()
+        self.pump(0.3)
+        self.assertTrue(self.app.log_open)
+        self.assertEqual(self.app.vpanes.sashpos(0), dragged)
+
     def test_cancel(self):
         source = "CC_COLOR_COUNT = 1;\nCC_COLOR = 0;\nminkowski() { cube(10); sphere(2, $fn = 400); }\n"
         self.open(self.model(source))

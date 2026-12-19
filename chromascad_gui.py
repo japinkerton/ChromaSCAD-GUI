@@ -685,7 +685,9 @@ class App:
         self.set_log(not self.log_open)
 
     def set_log(self, open_: bool) -> None:
-        """Open or close the log drawer above the status bar."""
+        """Open or close the log drawer above the status bar. Opening gives it its own
+        height; asking for it open when it already is leaves a height the user dragged."""
+        opening = open_ and not self.log_open
         if open_ != self.log_open:
             if open_:
                 self.vpanes.add(self.log_frame, weight=0)
@@ -693,7 +695,7 @@ class App:
                 self.vpanes.forget(self.log_frame)
             self.log_open = open_
         self.log_btn.configure(text="Log ▾" if open_ else "Log ▴")
-        if open_ and self.vpanes.winfo_ismapped():  # at startup, the first <Configure> fits it
+        if opening and self.vpanes.winfo_ismapped():  # at startup, the first <Configure> fits it
             self.root.update_idletasks()  # lay the drawer out first, or the sash placed next is lost
             self.fit_log(reset=True)
 
