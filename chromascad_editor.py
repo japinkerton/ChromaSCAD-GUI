@@ -167,6 +167,8 @@ class EditorWindow(tk.Toplevel):
         ttk.Label(bottom, textvariable=self.dirty_var, foreground=WARN).pack(side="left")
         self.save_btn = ttk.Button(bottom, text=f"Save   {MOD_LABEL}S", command=self.do_save)
         self.save_btn.pack(side="right")
+        self.close_btn = ttk.Button(bottom, text="Close", command=self.close)
+        self.close_btn.pack(side="right", padx=(0, 6))
         self.revert_btn = ttk.Button(bottom, text="Revert", command=self.do_revert)
         self.revert_btn.pack(side="right", padx=(0, 6))
 

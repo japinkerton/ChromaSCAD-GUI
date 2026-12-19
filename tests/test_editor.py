@@ -234,6 +234,23 @@ class EditorTests(EditorCase):
         self.assertFalse(self.win.winfo_ismapped())
         self.assertIn("editor_geometry", self.state)
 
+    def test_close_button_closes_the_window(self):
+        self.load(sets={"Basic": dict(BASIC)})
+        self.win.deiconify()
+        self.root.update()
+        self.win.close_btn.invoke()
+        self.assertFalse(self.win.winfo_ismapped())
+        self.assertIn("editor_geometry", self.state)
+
+    def test_close_button_asks_about_unsaved_changes(self):
+        self.load(sets={"Basic": dict(BASIC)})
+        self.win.deiconify()
+        self.root.update()
+        with mock.patch.object(self.win, "confirm_discard", return_value=False) as ask:
+            self.win.close_btn.invoke()
+        ask.assert_called_once()
+        self.assertTrue(self.win.winfo_ismapped())  # cancelled: still open
+
 
 if __name__ == "__main__":
     unittest.main()
