@@ -33,7 +33,8 @@ except ImportError:
 
 import chromascad as cs
 import chromascad_preview as pv
-from chromascad_editor import DIM, ERR, MAC, MOD, MOD_LABEL, OK, WARN, WINDOWS, EditorWindow
+from chromascad_editor import (DIM, ERR, MAC, MOD, MOD_LABEL, OK, WARN, WINDOWS, EditorWindow, bind_all_wheel,
+                               scroll_canvas_touchpad, scroll_canvas_wheel, unbind_all_wheel)
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 CLI = SCRIPT_DIR / "chromascad.py"
@@ -596,7 +597,7 @@ class App:
         self.sets_frame.bind("<Configure>", lambda e: self.sets_canvas.configure(
             scrollregion=self.sets_canvas.bbox("all")))
         self.sets_canvas.bind("<Configure>", lambda e: self.sets_canvas.itemconfigure(sets_id, width=e.width))
-        box.bind("<Enter>", lambda e: self.root.bind_all("<MouseWheel>", self.on_sets_wheel))
+        box.bind("<Enter>", lambda e: bind_all_wheel(self.root, self.on_sets_wheel, self.on_sets_touchpad))
         box.bind("<Leave>", self.sets_left)
 
     def sets_scrolled(self, first: str, last: str) -> None:
@@ -608,16 +609,16 @@ class App:
             self.sets_sb.pack(side="right", fill="y", before=self.sets_canvas)
 
     def on_sets_wheel(self, event) -> None:
-        if self.sets_canvas.yview() == (0.0, 1.0):
-            return
-        step = -event.delta if MAC else -event.delta // 120
-        self.sets_canvas.yview_scroll(step, "units")
+        scroll_canvas_wheel(self.sets_canvas, event)
+
+    def on_sets_touchpad(self, event) -> None:
+        scroll_canvas_touchpad(self.sets_canvas, event)
 
     def sets_left(self, _event) -> None:
         # Moving onto a row inside the list also counts as leaving it; only a real exit unbinds.
         inside = self.root.winfo_containing(*self.root.winfo_pointerxy())
         if inside is None or not str(inside).startswith(str(self.sets_box)):
-            self.root.unbind_all("<MouseWheel>")
+            unbind_all_wheel(self.root)
 
     def build_output_section(self, panel: ttk.Frame) -> None:
         """A one-line summary of the output options; opens to show them all."""

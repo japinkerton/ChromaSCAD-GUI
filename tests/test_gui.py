@@ -15,6 +15,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from helpers import FAILING_COLOR_2, THREE_COLORS, TempDirCase, cs, cube_stl, needs_openscad
@@ -456,6 +457,34 @@ class LayoutTests(GuiCase):
             self.assertLessEqual(frame.winfo_reqwidth(), frame.winfo_width(), frame)
         self.assertLessEqual(self.root.winfo_reqheight(), 560)
         self.assertLessEqual(self.root.winfo_reqwidth(), 860)
+
+    def test_one_wheel_notch_scrolls_the_set_list_a_little(self):
+        names = {f"Set number {i}": {} for i in range(25)}
+        self.open(self.model(THREE_COLORS, sets=names))
+        self.root.deiconify()
+        self.root.geometry("860x560"); self.pump(0.3)
+        first, last = self.app.sets_canvas.yview()
+        self.assertEqual(first, 0.0)
+        self.assertLess(last, 1.0)  # the list doesn't all fit
+        self.app.on_sets_wheel(SimpleNamespace(delta=-120))  # one notch down
+        moved = self.app.sets_canvas.yview()[0]
+        self.assertGreater(moved, 0.0)
+        self.assertLess(moved, last / 2)  # well under a page (one page is `last`)
+        self.assertLess(self.app.sets_canvas.yview()[1], 1.0)  # and nowhere near the end
+        self.app.on_sets_wheel(SimpleNamespace(delta=120))  # and back up
+        self.assertEqual(self.app.sets_canvas.yview()[0], 0.0)
+
+    @unittest.skipUnless(tk.TkVersion >= 9.0 if HAVE_TK else False, "Tk 9 sends <TouchpadScroll>")
+    def test_trackpad_scrolls_the_set_list(self):
+        names = {f"Set number {i}": {} for i in range(25)}
+        self.open(self.model(THREE_COLORS, sets=names))
+        self.root.deiconify()
+        self.root.geometry("860x560"); self.pump(0.3)
+        self.app.sets_box.event_generate("<Enter>"); self.root.update()
+        self.assertTrue(self.root.bind_all("<TouchpadScroll>"))
+        dy = -30  # fingers moved up 30 pixels: the list moves down
+        self.app.on_sets_touchpad(SimpleNamespace(delta=dy & 0xffff))
+        self.assertGreater(self.app.sets_canvas.yview()[0], 0.0)
 
     def test_log_and_output_both_open_fit_at_minimum_size(self):
         # The right panel doesn't propagate its size, so clipping inside it never shows in

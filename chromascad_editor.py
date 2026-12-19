@@ -25,6 +25,58 @@ MOD = "Command" if MAC else "Control"
 MOD_LABEL = "⌘" if MAC else "Ctrl+"
 OK, WARN, ERR, DIM = "#43a047", "#fb8c00", "#e53935", "#8a8a8a"
 
+WHEEL_NOTCH = 120  # <MouseWheel> delta per notch: Tk 9 everywhere, and Tk 8.6 on Windows
+SMALL_WHEEL_DELTAS = MAC and tk.TkVersion < 9.0  # Tk 8.6 on macOS sends about ±1 per notch
+
+
+def wheel_units(delta: int) -> int:
+    """How many units one <MouseWheel> event scrolls, down positive. At least one, so a
+    high-resolution wheel that sends a fraction of a notch at a time still moves."""
+    if not delta:
+        return 0
+    if SMALL_WHEEL_DELTAS:
+        return -delta
+    units = int(-delta / WHEEL_NOTCH)
+    return units or (1 if delta < 0 else -1)
+
+
+def scroll_canvas_wheel(canvas: tk.Canvas, event) -> None:
+    """Scroll a canvas for a <MouseWheel> event, unless it all fits."""
+    if canvas.yview() != (0.0, 1.0):
+        canvas.yview_scroll(wheel_units(event.delta), "units")
+
+
+def scroll_canvas_touchpad(canvas: tk.Canvas, event) -> None:
+    """Scroll a canvas by the pixels of a Tk 9 <TouchpadScroll> (two-finger trackpad) event.
+    %D packs both deltas, x in the high 16 bits, y in the low 16 (tk::PreciseScrollDeltas)."""
+    low = event.delta & 0xFFFF
+    dy = low - 0x10000 if low >= 0x8000 else low
+    first, last = canvas.yview()
+    if not dy or (first, last) == (0.0, 1.0):
+        return
+    region = canvas.cget("scrollregion").split()
+    total = float(region[3]) - float(region[1]) if len(region) == 4 else 0.0
+    if total > 0:
+        canvas.yview_moveto(first - dy / total)
+
+
+def bind_all_wheel(widget: tk.Misc, on_wheel: Callable, on_touchpad: Callable) -> None:
+    """Send wheel and trackpad scrolling, wherever the pointer is, to these handlers."""
+    widget.bind_all("<MouseWheel>", on_wheel)
+    try:
+        widget.bind_all("<TouchpadScroll>", on_touchpad)
+    except tk.TclError:  # Tk 8.6 has no such event; its trackpad sends <MouseWheel>
+        pass
+
+
+def unbind_all_wheel(widget: tk.Misc) -> None:
+    widget.unbind_all("<MouseWheel>")
+    try:
+        widget.unbind_all("<TouchpadScroll>")
+    except tk.TclError:
+        pass
+
+
 DEFAULT_GEOMETRY = "520x640"
 UNSECTIONED = "Parameters"  # OpenSCAD's name for parameters before any /* [Section] */
 
@@ -107,8 +159,8 @@ class EditorWindow(tk.Toplevel):
         self.body_id = self.canvas.create_window(0, 0, window=self.body, anchor="nw")
         self.body.bind("<Configure>", lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
         self.canvas.bind("<Configure>", self.on_canvas_resize)
-        self.canvas.bind("<Enter>", lambda e: self.bind_all("<MouseWheel>", self.on_wheel))
-        self.canvas.bind("<Leave>", lambda e: self.unbind_all("<MouseWheel>"))
+        self.canvas.bind("<Enter>", lambda e: bind_all_wheel(self, self.on_wheel, self.on_touchpad))
+        self.canvas.bind("<Leave>", lambda e: unbind_all_wheel(self))
 
         bottom = ttk.Frame(self, padding=(8, 6, 8, 8))
         bottom.pack(fill="x")
@@ -125,10 +177,10 @@ class EditorWindow(tk.Toplevel):
             desc.configure(wraplength=max(event.width - 40, 120))
 
     def on_wheel(self, event) -> None:
-        if self.canvas.yview() == (0.0, 1.0):
-            return
-        step = -event.delta if MAC else -event.delta // 120
-        self.canvas.yview_scroll(step, "units")
+        scroll_canvas_wheel(self.canvas, event)
+
+    def on_touchpad(self, event) -> None:
+        scroll_canvas_touchpad(self.canvas, event)
 
     # ------------------------------------------------------------ loading --
 
