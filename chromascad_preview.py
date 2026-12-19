@@ -209,34 +209,41 @@ def _draw(image: bytearray, depth: list[float], width: int, height: int,
         area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)
         if area == 0:
             continue
-        min_x = max(0, int(math.floor(min(x0, x1, x2))))
-        max_x = min(width - 1, int(math.ceil(max(x0, x1, x2))))
-        min_y = max(0, int(math.floor(min(y0, y1, y2))))
-        max_y = min(height - 1, int(math.ceil(max(y0, y1, y2))))
-        if min_x > max_x or min_y > max_y:
-            continue
-        inv = 1.0 / area
-        # Edge functions w0, w1, w2 (barycentric weights times area), stepped per pixel.
-        e0x, e0y = (y1 - y2), (x2 - x1)
-        e1x, e1y = (y2 - y0), (x0 - x2)
-        e2x, e2y = (y0 - y1), (x1 - x0)
-        px0, py0 = min_x + 0.5, min_y + 0.5
-        w0r = (x2 - x1) * (py0 - y1) - (y2 - y1) * (px0 - x1)
-        w1r = (x0 - x2) * (py0 - y2) - (y0 - y2) * (px0 - x2)
-        w2r = (x1 - x0) * (py0 - y0) - (y1 - y0) * (px0 - x0)
-        for y in range(min_y, max_y + 1):
-            w0, w1, w2 = w0r, w1r, w2r
+        # Depth is a plane over the triangle: z = za + dzdx * x + dzdy * y.
+        dzdx = ((z1 - z0) * (y2 - y0) - (z2 - z0) * (y1 - y0)) / area
+        dzdy = ((z2 - z0) * (x1 - x0) - (z1 - z0) * (x2 - x0)) / area
+        za = z0 - dzdx * x0 - dzdy * y0
+        # Corners top to bottom: the long edge runs top->bottom, the short ones meet at the middle corner.
+        (top_x, top_y, _), (mid_x, mid_y, _), (bot_x, bot_y, _) = sorted((screen[a], screen[b], screen[c]), key=lambda p: p[1])
+        first = max(0, math.ceil(top_y - 0.5))
+        last = min(height - 1, math.floor(bot_y - 0.5))
+        for y in range(first, last + 1):
+            # The pixels whose centres lie inside the triangle on this row form one run;
+            # its ends are where the row's centre line crosses the edges.
+            yc = y + 0.5
+            x_long = top_x + (bot_x - top_x) * (yc - top_y) / (bot_y - top_y)
+            if yc < mid_y:
+                x_short = top_x + (mid_x - top_x) * (yc - top_y) / (mid_y - top_y)
+            elif bot_y != mid_y:
+                x_short = mid_x + (bot_x - mid_x) * (yc - mid_y) / (bot_y - mid_y)
+            else:
+                x_short = mid_x
+            left, right = (x_long, x_short) if x_long < x_short else (x_short, x_long)
+            start = max(0, math.ceil(left - 0.5))
+            end = min(width - 1, math.floor(right - 0.5))
+            if start > end:
+                continue
             row = y * width
-            for x in range(min_x, max_x + 1):
-                if (w0 >= 0 and w1 >= 0 and w2 >= 0) if area > 0 else (w0 <= 0 and w1 <= 0 and w2 <= 0):
-                    z = (w0 * z0 + w1 * z1 + w2 * z2) * inv
-                    i = row + x
-                    if z > depth[i]:
-                        depth[i] = z
-                        image[3 * i:3 * i + 3] = shade
-                w0 += e0x
-                w1 += e1x
-                w2 += e2x
-            w0r += e0y
-            w1r += e1y
-            w2r += e2y
+            i, stop = row + start, row + end + 1
+            z = za + dzdx * (start + 0.5) + dzdy * yc
+            if min(z, z + dzdx * (end - start)) > max(depth[i:stop]):
+                # In front of everything drawn so far: fill the whole run at once.
+                depth[i:stop] = [z + dzdx * j for j in range(stop - i)]
+                image[3 * i:3 * stop] = shade * (stop - i)
+                continue
+            while i < stop:
+                if z > depth[i]:
+                    depth[i] = z
+                    image[3 * i:3 * i + 3] = shade
+                z += dzdx
+                i += 1

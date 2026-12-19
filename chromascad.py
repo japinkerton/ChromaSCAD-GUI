@@ -256,14 +256,42 @@ def run_job(job: Job) -> Result:
 Mesh = tuple[list[tuple[float, float, float]], list[tuple[int, int, int]]]
 
 
+def _read_binary_stl(data: bytes) -> Mesh:
+    """read_stl for a binary STL. Points are keyed by their raw 12 bytes first, which
+    skips unpacking and rounding a point seen before; a new byte pattern still merges
+    with any point equal to it at 5 decimals (0.0 and -0.0, say), as for ASCII STLs."""
+    n = struct.unpack_from("<I", data, 80)[0]
+    unpack = struct.unpack_from
+    verts: list[tuple[float, float, float]] = []
+    by_bytes: dict[bytes, int] = {}
+    by_point: dict[tuple[float, float, float], int] = {}
+    faces: list[tuple[int, int, int]] = []
+    for t in range(n):
+        o = 84 + 50 * t + 12
+        ids = []
+        for k in (o, o + 12, o + 24):
+            raw = data[k:k + 12]
+            i = by_bytes.get(raw)
+            if i is None:
+                x, y, z = unpack("<3f", data, k)
+                key = (round(x, 5), round(y, 5), round(z, 5))
+                i = by_point.get(key)
+                if i is None:
+                    i = by_point[key] = len(verts)
+                    verts.append(key)
+                by_bytes[raw] = i
+            ids.append(i)
+        a, b, c = ids
+        if a != b and b != c and a != c:  # drop degenerate triangles
+            faces.append((a, b, c))
+    return verts, faces
+
+
 def read_stl(path: Path) -> Mesh:
     data = path.read_bytes()
     tris: list[tuple[tuple[float, float, float], ...]] = []
     if len(data) >= 84 and len(data) == 84 + 50 * struct.unpack_from("<I", data, 80)[0]:
-        n = struct.unpack_from("<I", data, 80)[0]
-        for i in range(n):
-            v = struct.unpack_from("<9f", data, 84 + 50 * i + 12)
-            tris.append((v[0:3], v[3:6], v[6:9]))
+        return _read_binary_stl(data)
     else:
         nums = re.findall(rb"vertex\s+(\S+)\s+(\S+)\s+(\S+)", data)
         if len(nums) % 3:
