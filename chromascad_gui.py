@@ -412,6 +412,7 @@ class App:
         self.build_menu()
         self.populate_root()
         self.sync_stl_option()
+        self.set_log(bool(self.state.get("log_open", False)))
 
         if geo := self.state.get("geometry"):
             self.root.geometry(geo)
@@ -445,9 +446,14 @@ class App:
         # Bars first, so the body is what gives up space when the window is small.
         self.build_toolbar()
         self.build_statusbar()
+        # The body over the log drawer; the log is added only while it is open.
+        self.vpanes = ttk.PanedWindow(self.root, orient="vertical")
+        self.vpanes.pack(fill="both", expand=True)
+        self.body = ttk.Frame(self.vpanes)
+        self.vpanes.add(self.body, weight=1)
+        # Not from inside the panes' own layout pass: a sash moved there isn't laid out.
+        self.body.bind("<Configure>", lambda e: self.root.after_idle(self.fit_log))
         self.build_log()
-        self.body = ttk.Frame(self.root)
-        self.body.pack(fill="both", expand=True)
         self.build_right_panel()
         self.panes = ttk.PanedWindow(self.body, orient="horizontal")
         self.panes.pack(fill="both", expand=True)
@@ -481,8 +487,9 @@ class App:
         self.render_btn.pack(side="right")
         self.customize_btn = ttk.Button(bar, text="Customize…", command=self.open_editor, state="disabled")
         self.customize_btn.pack(side="right", padx=(0, 6))
-        ttk.Checkbutton(bar, text="Auto-render on save", variable=self.auto_var,
-                        command=self.auto_toggled).pack(side="right", padx=(0, 12))
+        self.auto_chk = ttk.Checkbutton(bar, text="Auto-render on save", variable=self.auto_var,
+                                        command=self.auto_toggled)
+        self.auto_chk.pack(side="right", padx=(0, 12))
 
         names = ttk.Frame(bar)
         names.pack(side="left", fill="x", expand=True, padx=(0, 12))
@@ -511,9 +518,11 @@ class App:
         ttk.Separator(self.root).pack(side="bottom", fill="x")
 
     def build_log(self) -> None:
-        """The render log, shown above the status bar by Log ▴ (starts hidden)."""
-        self.log_frame = ttk.Frame(self.root, padding=(8, 6, 8, 6))
-        self.log_text = tk.Text(self.log_frame, wrap="none", font="TkFixedFont", height=8, width=40,
+        """The render log, a drawer between the body and the status bar opened by Log ▴."""
+        self.log_open = False
+        self.log_fitted: tuple | None = None  # (pane height, sash, body's need) fit_log last left
+        self.log_frame = ttk.Frame(self.vpanes, padding=(8, 6, 8, 6))
+        self.log_text = tk.Text(self.log_frame, wrap="none", font="TkFixedFont", height=10, width=40,
                                 state="disabled", borderwidth=1, relief="solid")
         lsb = ttk.Scrollbar(self.log_frame, orient="vertical", command=self.log_text.yview)
         self.log_text.configure(yscrollcommand=lsb.set)
@@ -661,15 +670,53 @@ class App:
         else:
             self.output_body.pack_forget()
         self.output_btn.configure(text="▾ Output" if self.output_open.get() else "▸ Output")
+        self.root.after_idle(self.fit_log)  # the panel's needs changed; once they're measured
 
     def toggle_log(self) -> None:
-        """Show or hide the log above the status bar."""
-        if self.log_frame.winfo_manager():
-            self.log_frame.pack_forget()
-            self.log_btn.configure(text="Log ▴")
-        else:
-            self.log_frame.pack(side="bottom", fill="x", before=self.body)  # between body and status bar
-            self.log_btn.configure(text="Log ▾")
+        self.set_log(not self.log_open)
+
+    def set_log(self, open_: bool) -> None:
+        """Open or close the log drawer above the status bar."""
+        if open_ != self.log_open:
+            if open_:
+                self.vpanes.add(self.log_frame, weight=0)
+            else:
+                self.vpanes.forget(self.log_frame)
+            self.log_open = open_
+        self.log_btn.configure(text="Log ▾" if open_ else "Log ▴")
+        if open_ and self.vpanes.winfo_ismapped():  # at startup, the first <Configure> fits it
+            self.root.update_idletasks()  # lay the drawer out first, or the sash placed next is lost
+            self.fit_log(reset=True)
+
+    def body_min_height(self) -> int:
+        """The height the body needs: in full view, all of the right panel with a few set rows."""
+        if self.compact:
+            return 160  # the preview, a picture big enough to draw, and its color swatches
+        panel = self.right_panel
+        _, top, _, bottom = (int(str(p)) for p in panel.cget("padding"))
+        height = top + bottom
+        for w in panel.pack_slaves():
+            pady = [int(n) for n in re.findall(r"\d+", str(w.pack_info()["pady"]))]
+            height += sum(pady) * (2 if len(pady) == 1 else 1)
+            height += 60 if w is self.sets_box else w.winfo_reqheight()
+        return height
+
+    def fit_log(self, reset: bool = False) -> None:
+        """Keep the open log from squeezing the body below what it needs; the log gives way.
+        reset gives the log its own height back, as far as there's room (it was opened, or
+        the view changed); otherwise a size the user dragged it to stays."""
+        if not self.log_open:
+            return
+        total, pos = self.vpanes.winfo_height(), self.vpanes.sashpos(0)
+        if total <= 1:
+            return  # not drawn yet; the body's <Configure> calls again
+        need = min(self.body_min_height(), total)
+        if not reset and (total, pos, need) == self.log_fitted:
+            return  # nothing changed since last time
+        want = max(need, (total - self.log_frame.winfo_reqheight()) if reset else pos)
+        if want != pos:
+            pos = self.vpanes.sashpos(0, want)  # Tk may stop short of it; don't keep asking
+        self.log_fitted = (total, pos, need)
 
     def build_menu(self) -> None:
         menubar = tk.Menu(self.root)
@@ -1152,6 +1199,8 @@ class App:
             self.highlight_row()
         else:
             self.preview.mark_stale()
+            if code != 0 and not self.cancelled:
+                self.set_log(True)  # a failure is explained there
 
     def preview_plans(self) -> list[cs.SetPlan]:
         """The sets this render will produce and where their files go, worked out
@@ -1216,7 +1265,7 @@ class App:
             self.panes.sashpos(0, int(self.state.get("sash") or 240))
 
     def set_compact(self, compact: bool, startup: bool = False) -> None:
-        """Compact view: just the model, Render, a short log, and the Full view button."""
+        """Compact view: the toolbar without Customize…, the preview and the status bar."""
         self.compact_var.set(compact)
         if compact == self.compact:
             return
@@ -1227,10 +1276,11 @@ class App:
         if compact:
             self.panes.forget(self.left_pane)
             self.right_panel.pack_forget()
+            self.customize_btn.pack_forget()
         else:
             self.panes.insert(0, self.left_pane, weight=1)
             self.right_panel.pack(side="right", fill="y", before=self.panes)
-        self.log_text.configure(height=6 if compact else 8)
+            self.customize_btn.pack(side="right", padx=(0, 6), before=self.auto_chk)
         self.view_btn.configure(text="Full view" if compact else "Compact view")
 
         # Restore this view's own size, keeping the window where it is.
@@ -1244,6 +1294,7 @@ class App:
         if not startup:
             self.root.update_idletasks()  # let the window take its new size before placing the divider
             self.place_sash()
+            self.fit_log(reset=True)
 
     # ---------------------------------------------------------------- log --
 
@@ -1277,6 +1328,7 @@ class App:
         self.root.after_cancel(self.poll_id)
         self.remember_geometry()
         self.state["compact"] = self.compact
+        self.state["log_open"] = self.log_open
         self.state["options"] = {
             "threemf": self.threemf_var.get(),
             "merge": self.merge_var.get(),

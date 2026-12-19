@@ -176,35 +176,44 @@ python chromascad_gui.py [model.scad]    # Windows
 1. **Pick a model** in the file browser on the left. The **Sets** column shows how
    many parameter sets each model has. **Folder…** changes the folder being
    browsed, and **File ▸ Open…** opens a model from anywhere.
-2. **Choose parameter sets** to render. They're all ticked by default.
-3. **Set options** if you want:
-   - **Output:** where the files go. The default is next to the model.
+2. **Choose parameter sets** to render in the list on the right. They're all
+   ticked by default.
+3. **Set options** if you want. Click **▸ Output** under the set list to open them;
+   when it's closed, a line there sums up where the files go and what's made.
+   - **Folder:** where the files go. The default is next to the model.
    - **3MF per set:** a 3MF for each parameter set.
    - **One 3MF with all sets:** a single 3MF holding every set you rendered. It's
      greyed out for models without parameter sets.
    - **Keep STLs:** keep the per-color STLs once the 3MFs are built.
    - **Per-set subfolders**, **Verbose** (OpenSCAD's full output), and **Jobs**
      (how many renders run at once).
-4. **Click Render.** Edit the model in OpenSCAD and click **Render** again as often
-   as you like. Every render re-reads the `.scad` and `.json` files, so changes and
+4. **Click Render** at the top right. The button shows how many sets are ticked,
+   and turns into **Cancel** while the render runs. Edit the model in OpenSCAD and
+   click **Render** again as often as you like. Every render re-reads the `.scad` and `.json` files, so changes and
    new sets are picked up automatically. Or tick **Auto-render on save** (also in
    the **Render** menu), and every save in OpenSCAD renders the model for you.
-5. **Click Show outputs** to open the output folder.
+5. **Click Show outputs** in the status bar to open the output folder.
 
-**Preview** shows a still picture of what was just rendered, next to the log, so
-you can check the output before opening it in a slicer. It draws the files the
+**Preview** shows a still picture of what was just rendered, in the middle of the
+window, so you can check the output before opening it in a slicer. It draws the files the
 render wrote, one part per color, from a fixed view above and to the front right.
 The colors are the ones each part gets in the 3MF (color 1 red, 2 blue, 3 yellow,
 and so on), not the colors in your model. A few things to know:
 
-- With more than one parameter set, pick which set to show from the list above
-  the picture.
+- With more than one parameter set, click a set's name in the list to show it.
+  Clicking the name doesn't tick or untick it. A set the last render didn't make
+  shows a note saying so instead of a picture.
 - Click a color's swatch under the picture to hide that part, and again to show
   it. A crossed-out swatch means that color came out empty.
 - If a render fails or you cancel it, the last picture stays up, marked *from
   previous render*.
 - Very detailed models are drawn from a simplified copy of the mesh, marked
   *simplified*. The output files themselves are never changed.
+
+The **log** (ChromaSCAD's and OpenSCAD's output) is tucked away under the
+preview. Click **Log ▴** in the status bar to slide it up, and **Log ▾** to put it
+away; drag its top edge to make it taller or shorter. It opens by itself when a
+render fails, so you can see why.
 
 **Auto-render on save** watches the open `.scad` file and its `.json`. When either
 is saved, ChromaSCAD waits half a second for the save to finish, then renders.
@@ -214,7 +223,7 @@ after editing one of those, click **Render** yourself.
 
 ### Editing parameter sets
 
-Click **Customize…** above the set list (or press ⌘E / Ctrl+E, or choose **File ▸
+Click **Customize…** in the toolbar (or press ⌘E / Ctrl+E, or choose **File ▸
 Customize Parameters…**) to edit the open model's parameter sets without opening
 OpenSCAD. The editor works like OpenSCAD's Customizer panel. It reads the
 parameters, their help comments, their `/* [Section] */` groups, and their
@@ -237,10 +246,12 @@ dropdown and range hints straight from the `.scad`.
   ChromaSCAD asks first. If the `.json` is saved elsewhere (for example in OpenSCAD)
   while you have unsaved changes, it asks before replacing your edits.
 
-**Compact view** shrinks the window to just the model name, the **Render** button,
-the **Auto-render on save** checkbox, a short log, and the preview. With auto-render on, it
-makes a handy companion panel beside OpenSCAD while you work. Click **Full view**
-to go back. The GUI reopens in whichever view you used last.
+**Compact view** (the **Compact view** button in the status bar, or **View ▸
+Compact View**) hides the file browser, the set list and **Customize…**, and keeps
+the toolbar, the preview and the status bar, so the log is still a click away.
+With auto-render on, it makes a handy companion panel beside OpenSCAD while you
+work. Click **Full view** to go back. The GUI reopens in whichever view you used
+last.
 
 | Action | macOS | Windows |
 |---|---|---|
@@ -251,8 +262,8 @@ to go back. The GUI reopens in whichever view you used last.
 | Edit parameter sets | ⌘E | Ctrl+E |
 | Save parameter sets (in the editor) | ⌘S | Ctrl+S |
 
-The window size, options, browse folder, and recent files are remembered between
-sessions, in `gui_state.json`:
+The window size, options, whether the log and the Output section are open, browse
+folder, and recent files are remembered between sessions, in `gui_state.json`:
 
 - **macOS:** `~/Library/Application Support/ChromaSCAD/`
 - **Windows:** `%APPDATA%\ChromaSCAD\`. With Python from the Microsoft Store,
