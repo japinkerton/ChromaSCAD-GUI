@@ -8,6 +8,7 @@ import json
 import os
 import sys
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 from helpers import TempDirCase
@@ -205,6 +206,26 @@ class EditorTests(EditorCase):
                 for child in self.win.pack_slaves():
                     self.assertLessEqual(child.winfo_reqwidth(), width, (str(setup)[:20], width, child))
 
+    def test_one_wheel_notch_scrolls_a_little(self):
+        self.load(sets={"Basic": dict(BASIC)})
+        self.win.deiconify()
+        self.win.geometry("420x320")
+        self.root.update()
+        first, last = self.win.canvas.yview()
+        self.assertEqual(first, 0.0)
+        self.assertLess(last, 1.0)  # the rows don't all fit
+        self.win.on_wheel(SimpleNamespace(delta=-120))
+        moved = self.win.canvas.yview()[0]
+        self.assertGreater(moved, 0.0)
+        self.assertLess(moved, last / 2)  # well under a page (one page is `last`)
+        self.assertLess(self.win.canvas.yview()[1], 1.0)  # and nowhere near the end
+
+    def test_wheel_units_on_each_tk(self):
+        with mock.patch.object(ed, "SMALL_WHEEL_DELTAS", False):  # Tk 9, or Tk 8.6 on Windows
+            self.assertEqual([ed.wheel_units(d) for d in (-120, 120, -240, -30, 30, 0)], [1, -1, 2, 1, -1, 0])
+        with mock.patch.object(ed, "SMALL_WHEEL_DELTAS", True):  # Tk 8.6 on macOS
+            self.assertEqual([ed.wheel_units(d) for d in (-1, 1, -3, 0)], [1, -1, 3, 0])
+
     def test_close_remembers_geometry(self):
         self.load(sets={"Basic": dict(BASIC)})
         self.win.deiconify()
@@ -212,6 +233,23 @@ class EditorTests(EditorCase):
         self.win.close()
         self.assertFalse(self.win.winfo_ismapped())
         self.assertIn("editor_geometry", self.state)
+
+    def test_close_button_closes_the_window(self):
+        self.load(sets={"Basic": dict(BASIC)})
+        self.win.deiconify()
+        self.root.update()
+        self.win.close_btn.invoke()
+        self.assertFalse(self.win.winfo_ismapped())
+        self.assertIn("editor_geometry", self.state)
+
+    def test_close_button_asks_about_unsaved_changes(self):
+        self.load(sets={"Basic": dict(BASIC)})
+        self.win.deiconify()
+        self.root.update()
+        with mock.patch.object(self.win, "confirm_discard", return_value=False) as ask:
+            self.win.close_btn.invoke()
+        ask.assert_called_once()
+        self.assertTrue(self.win.winfo_ismapped())  # cancelled: still open
 
 
 if __name__ == "__main__":

@@ -7,6 +7,7 @@ Run from the chromascad folder:  python3 -m unittest discover -s tests -v
 
 from __future__ import annotations
 
+import gc
 import json
 import os
 import sys
@@ -14,6 +15,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from helpers import FAILING_COLOR_2, THREE_COLORS, TempDirCase, cs, cube_stl, needs_openscad
@@ -46,6 +48,7 @@ class GuiCase(TempDirCase):
                 self.app.cancel()
                 self.wait(lambda: not self.app.running)
             self.app.quit()
+            self.collect()
         g.STATE_PATH, g.DEFAULT_ROOT = self._saved
         super().tearDown()
 
@@ -58,7 +61,15 @@ class GuiCase(TempDirCase):
 
     def reopen(self, model: Path | None) -> "g.App":
         self.app.quit()
+        self.collect()
         return self.open(model)
+
+    @staticmethod
+    def collect() -> None:
+        # A closed window's widgets form reference cycles. Free them now, on this thread:
+        # left to the garbage collector, a preview worker thread can end up freeing them,
+        # and Tk objects freed off the main thread print "main thread is not in main loop".
+        gc.collect()
 
     def pump(self, seconds: float) -> None:
         end = time.monotonic() + seconds
@@ -207,6 +218,7 @@ class RenderTests(GuiCase):
         self.open(scad)
         for _ in range(3):
             self.assertIn("6 ok, 0 empty, 0 failed", self.render())
+        self.assertFalse(self.app.log_open)  # a good render leaves the log shut
         self.assertTrue((self.tmp / "b" / "model_b.3mf").is_file())
         self.assertIn(f"wrote {Path('b', 'model_b.3mf')}", self.app.log_text.get("1.0", "end"))  # b\ on Windows
 
@@ -236,14 +248,39 @@ class RenderTests(GuiCase):
         self.assertTrue(status.startswith("✗"), status)
         self.assertIn("deliberate failure", self.app.log_text.get("1.0", "end"))
 
+    def test_failure_opens_the_log(self):
+        self.open(self.model(FAILING_COLOR_2))
+        self.assertFalse(self.app.log_open)
+        self.render()
+        self.assertTrue(self.app.log_open)
+
+    def test_failure_keeps_a_dragged_log_height(self):
+        self.open(self.model(FAILING_COLOR_2))
+        self.root.deiconify()
+        self.root.geometry("860x640")
+        self.app.toggle_log(); self.pump(0.3)
+        fitted = self.app.vpanes.sashpos(0)
+        dragged = self.app.vpanes.sashpos(0, fitted - 60)  # the user drags the log taller
+        self.pump(0.3)
+        self.assertNotEqual(dragged, fitted)
+        self.assertEqual(self.app.vpanes.sashpos(0), dragged)
+        self.render()
+        self.pump(0.3)
+        self.assertTrue(self.app.log_open)
+        self.assertEqual(self.app.vpanes.sashpos(0), dragged)
+
     def test_cancel(self):
         source = "CC_COLOR_COUNT = 1;\nCC_COLOR = 0;\nminkowski() { cube(10); sphere(2, $fn = 400); }\n"
         self.open(self.model(source))
         self.app.render()
         self.pump(0.3)
-        self.app.cancel()
+        self.assertTrue(self.app.render_btn.cget("text").startswith("Cancel"))
+        self.app.primary_action()
         self.wait(lambda: not self.app.running, timeout=20)
         self.assertIn("Cancelled", self.app.status_label.cget("text"))
+        self.assertFalse(self.app.log_open)  # cancelling isn't a failure
+        self.assertTrue(self.app.render_btn.cget("text").startswith("Render"))
+        self.assertFalse(self.app.progress.winfo_ismapped())
 
 
 class LogColourTests(GuiCase):
@@ -343,7 +380,7 @@ class ViewTests(GuiCase):
         self.app.toggle_compact()
         self.pump(0.2)
         self.assertTrue(self.app.compact)
-        self.assertFalse(self.app.cancel_btn.winfo_ismapped())
+        self.assertFalse(self.app.customize_btn.winfo_ismapped())
         self.assertTrue(self.app.render_btn.winfo_ismapped())
         self.assertEqual(self.app.view_btn.cget("text"), "Full view")
         self.reopen(scad)
@@ -354,6 +391,149 @@ class ViewTests(GuiCase):
         state = json.loads(g.STATE_PATH.read_text(encoding="utf-8"))
         self.assertTrue(state["compact"])
         self.assertNotIn("1x1", state.get("geometry", ""))
+
+    def test_log_toggle_and_remembered(self):
+        scad = self.model(THREE_COLORS)
+        self.open(scad)
+        self.root.deiconify(); self.pump(0.2)
+        self.assertFalse(self.app.log_text.winfo_ismapped())
+        self.assertEqual(self.app.log_btn.cget("text"), "Log ▴")
+        self.app.toggle_log(); self.pump(0.2)
+        self.assertTrue(self.app.log_text.winfo_ismapped())
+        self.assertEqual(self.app.log_btn.cget("text"), "Log ▾")
+        self.reopen(scad)
+        self.assertTrue(self.app.log_open)
+
+    def test_compact_keeps_log_and_output_state(self):
+        scad = self.model(THREE_COLORS)
+        self.open(scad)
+        self.root.deiconify(); self.pump(0.2)
+        self.app.toggle_log(); self.app.toggle_output()
+        self.app.set_compact(True); self.pump(0.2)
+        self.assertFalse(self.app.right_panel.winfo_ismapped())
+        self.assertTrue(self.app.log_text.winfo_ismapped())
+        self.app.set_compact(False); self.pump(0.2)
+        self.assertTrue(self.app.right_panel.winfo_ismapped())
+        self.assertTrue(self.app.keep_stl_chk.winfo_ismapped())
+        self.assertTrue(self.app.customize_btn.winfo_ismapped())
+
+
+class LayoutTests(GuiCase):
+    def test_render_button_counts_ticked_sets(self):
+        self.open(self.model(THREE_COLORS, sets={"a": {}, "b": {}, "c": {}}))
+        self.assertTrue(self.app.render_btn.cget("text").startswith("Render 3 sets"))
+        self.app.set_vars["b"].set(False)
+        self.assertTrue(self.app.render_btn.cget("text").startswith("Render 2 sets"))
+        self.app.set_vars["c"].set(False)
+        self.assertTrue(self.app.render_btn.cget("text").startswith("Render 1 set"))
+
+    def test_render_button_without_json(self):
+        self.open(self.model(THREE_COLORS))
+        self.assertEqual(self.app.render_btn.cget("text"), f"Render   {g.MOD_LABEL}R")
+
+    def test_output_summary(self):
+        self.open(self.model(THREE_COLORS, sets={"a": {}}))
+        a = self.app
+        a.out_var.set(""); a.threemf_var.set(True); a.merge_var.set(False)
+        self.assertEqual(a.output_summary(), "Next to model · 3MF per set")
+        a.merge_var.set(True)
+        self.assertEqual(a.output_summary(), "Next to model · One 3MF with all sets")
+        a.merge_var.set(False); a.threemf_var.set(False)
+        self.assertEqual(a.output_summary(), "Next to model · STLs only")
+        a.threemf_var.set(True); a.out_var.set(str(self.tmp / "renders"))
+        self.assertEqual(a.output_summary(), "renders · 3MF per set")
+        self.assertEqual(a.output_summary_var.get(), "renders · 3MF per set")
+
+    def test_output_section_opens_and_is_remembered(self):
+        scad = self.model(THREE_COLORS)
+        self.open(scad)
+        self.root.deiconify(); self.pump(0.2)
+        self.assertFalse(self.app.keep_stl_chk.winfo_ismapped())
+        self.app.toggle_output(); self.pump(0.2)
+        self.assertTrue(self.app.keep_stl_chk.winfo_ismapped())
+        self.reopen(scad)
+        self.assertTrue(self.app.output_open.get())
+
+    def test_clicking_a_set_previews_it(self):
+        self.open(self.model(THREE_COLORS, sets={"a": {}, "b": {}}))
+        self.app.set_rows["b"].event_generate("<Button-1>")
+        self.pump(0.1)
+        self.assertEqual(self.app.preview.current, "b")
+        self.assertEqual(self.app.preview.note_var.get(), g.PreviewPane.NOT_RENDERED)
+        self.assertTrue(self.app.set_vars["a"].get() and self.app.set_vars["b"].get())  # ticks untouched
+
+    def test_everything_fits_at_minimum_size(self):
+        names = {f"Set number {i}": {} for i in range(25)}
+        self.open(self.model(THREE_COLORS, sets=names))
+        self.app.title_var.set("a model with a very long name indeed " * 3)
+        self.root.deiconify()
+        self.root.geometry("860x560"); self.app.toggle_output(); self.pump(0.3)
+        for frame in (self.app.toolbar, self.app.statusbar):
+            self.assertLessEqual(frame.winfo_reqwidth(), frame.winfo_width(), frame)
+        self.assertLessEqual(self.root.winfo_reqheight(), 560)
+        self.assertLessEqual(self.root.winfo_reqwidth(), 860)
+
+    def test_one_wheel_notch_scrolls_the_set_list_a_little(self):
+        names = {f"Set number {i}": {} for i in range(25)}
+        self.open(self.model(THREE_COLORS, sets=names))
+        self.root.deiconify()
+        self.root.geometry("860x560"); self.pump(0.3)
+        first, last = self.app.sets_canvas.yview()
+        self.assertEqual(first, 0.0)
+        self.assertLess(last, 1.0)  # the list doesn't all fit
+        self.app.on_sets_wheel(SimpleNamespace(delta=-120))  # one notch down
+        moved = self.app.sets_canvas.yview()[0]
+        self.assertGreater(moved, 0.0)
+        self.assertLess(moved, last / 2)  # well under a page (one page is `last`)
+        self.assertLess(self.app.sets_canvas.yview()[1], 1.0)  # and nowhere near the end
+        self.app.on_sets_wheel(SimpleNamespace(delta=120))  # and back up
+        self.assertEqual(self.app.sets_canvas.yview()[0], 0.0)
+
+    @unittest.skipUnless(tk.TkVersion >= 9.0 if HAVE_TK else False, "Tk 9 sends <TouchpadScroll>")
+    def test_trackpad_scrolls_the_set_list(self):
+        names = {f"Set number {i}": {} for i in range(25)}
+        self.open(self.model(THREE_COLORS, sets=names))
+        self.root.deiconify()
+        self.root.geometry("860x560"); self.pump(0.3)
+        self.app.sets_box.event_generate("<Enter>"); self.root.update()
+        self.assertTrue(self.root.bind_all("<TouchpadScroll>"))
+        dy = -30  # fingers moved up 30 pixels: the list moves down
+        self.app.on_sets_touchpad(SimpleNamespace(delta=dy & 0xffff))
+        self.assertGreater(self.app.sets_canvas.yview()[0], 0.0)
+
+    def test_log_and_output_both_open_fit_at_minimum_size(self):
+        # The right panel doesn't propagate its size, so clipping inside it never shows in
+        # winfo_reqheight(); compare where widgets actually end instead.
+        names = {f"Set number {i}": {} for i in range(25)}
+        scad = self.model(THREE_COLORS, sets=names)
+        self.open(scad)
+        self.root.deiconify()
+        self.root.geometry("860x560"); self.app.toggle_output(); self.app.toggle_log(); self.pump(0.3)
+
+        def check():
+            jobs = a.output_body.pack_slaves()[-1]  # the Jobs row, the section's last widget
+            self.assertTrue(jobs.winfo_ismapped())
+            self.assertLessEqual(jobs.winfo_rooty() + jobs.winfo_height(),
+                                 panel.winfo_rooty() + panel.winfo_height())
+            self.assertGreaterEqual(a.sets_box.winfo_height(), 60)
+            self.assertTrue(a.log_text.winfo_ismapped())
+            self.assertGreater(a.log_text.winfo_height(), 20)  # a few lines of it still show
+            self.assertLessEqual(a.vpanes.winfo_rooty() + a.vpanes.winfo_height(), a.statusbar.winfo_rooty())
+
+        panel, a = self.app.right_panel, self.app
+        check()
+        # Dragging the log taller than there's room for still leaves the panel whole.
+        a.vpanes.sashpos(0, 50); self.pump(0.3)
+        check()
+        # Opening the Output section with the log already open makes room too.
+        a.toggle_output(); a.toggle_log(); self.pump(0.2)
+        a.toggle_log(); self.pump(0.2); a.toggle_output(); self.pump(0.3)
+        check()
+        # And so does starting up with both remembered open.
+        self.reopen(scad); self.root.deiconify(); self.pump(0.5)
+        panel, a = self.app.right_panel, self.app
+        self.assertEqual(self.root.winfo_width(), 860)
+        check()
 
 
 def reddish(rgb) -> bool:
@@ -401,22 +581,60 @@ class PreviewPaneTests(GuiCase):
         self.assertIsNone(self.pane.picture)
         self.assertEqual(self.pane.note_var.get(), "Nothing rendered yet.")
 
-    def test_picker_lists_rendered_sets_and_keeps_choice(self):
+    def test_select_keeps_choice_across_renders(self):
         self.pane.show(self.plans(("a", "b")))
         self.settled()
-        self.assertEqual(self.pane.set_names, ["a", "b"])
-        self.assertTrue(self.pane.picker.winfo_ismapped())
-        self.pane.picker.set("b")
-        self.pane.picker.event_generate("<<ComboboxSelected>>")
+        self.assertEqual(self.pane.current, "a")
+        self.pane.select("b")
         self.settled()
         self.pane.show(self.plans(("a", "b", "c")))
         self.settled()
-        self.assertEqual(self.pane.set_names, ["a", "b", "c"])
-        self.assertEqual(self.pane.picker.get(), "b")
+        self.assertEqual(self.pane.current, "b")
+        self.assertIsNotNone(self.pane.picture)
         self.pane.show(self.plans(("a",)))
         self.settled()
-        self.assertEqual(self.pane.picker.get(), "a")
-        self.assertFalse(self.pane.picker.winfo_ismapped())  # one set: no picker
+        self.assertEqual(self.pane.current, "a")
+
+    def test_selecting_an_unrendered_set_says_so(self):
+        self.pane.show(self.plans(("a",)))
+        self.settled()
+        self.pane.select("zzz")
+        self.settled()
+        self.assertEqual(self.pane.current, "zzz")
+        self.assertIsNone(self.pane.picture)
+        self.assertEqual(self.pane.canvas.find_all(), ())
+        self.assertEqual(self.pane.note_var.get(), g.PreviewPane.NOT_RENDERED)
+
+    def test_switching_sets_never_shows_the_old_picture(self):
+        self.pane.show(self.plans(("a", "b"), colors=(1,)))
+        self.settled()
+        self.assertIsNotNone(self.pane.picture)
+        self.pane.select("b")  # not drawn yet: nothing of a's may stay up under b's name
+        self.assertTrue(self.pane.picture is None, "a's picture is still up")  # no 1 MB repr
+        self.assertEqual(self.pane.canvas.find_all(), ())
+        self.assertEqual(self.pane.swatches, {})
+        self.assertNotEqual(self.pane.note_var.get(), g.PreviewPane.NOT_RENDERED)
+        self.settled()
+        self.assertIsNotNone(self.pane.picture)
+        self.assertNotEqual(self.pane.canvas.find_all(), ())
+        self.assertEqual(sorted(self.pane.swatches), [1, 2, 3])
+
+    def test_unrendered_to_rendered_drops_the_not_rendered_note(self):
+        self.pane.show(self.plans(("a",)))
+        self.settled()
+        self.pane.select("zzz")
+        self.settled()
+        self.assertEqual(self.pane.note_var.get(), g.PreviewPane.NOT_RENDERED)
+        self.pane.select("a")
+        self.assertNotEqual(self.pane.note_var.get(), g.PreviewPane.NOT_RENDERED)
+        self.settled()
+        self.assertIsNotNone(self.pane.picture)
+        self.assertNotEqual(self.pane.note_var.get(), g.PreviewPane.NOT_RENDERED)
+
+    def test_select_before_any_render(self):
+        self.pane.select("a")
+        self.settled()
+        self.assertEqual(self.pane.note_var.get(), g.PreviewPane.NOT_RENDERED)
 
     def test_swatch_click_hides_part(self):
         self.pane.show(self.plans())
@@ -554,6 +772,8 @@ class AppPreviewTests(GuiCase):
     def test_failed_render_marks_preview_stale(self):
         scad = self.model(THREE_COLORS)
         self.open_shown(scad)
+        self.app.set_log(True)  # a failure opens the log; open it now so the preview isn't resized and redrawn
+        self.pump(0.3)
         before = self.picture_after_render()
         self.assertIsNotNone(before)
         scad.write_text(FAILING_COLOR_2, encoding="utf-8")
