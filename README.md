@@ -442,6 +442,10 @@ python3 -m unittest discover -s tests -v
 Tests that need OpenSCAD are skipped if it isn't installed, and GUI tests are
 skipped when Tk or a display isn't available.
 
+To change the icon, replace `icons/chromascad.png` with a new 1024×1024 PNG and
+run `zsh icons/make_icons.sh` on a Mac. It rebuilds the app's icon and the one
+the GUI shows in the Dock while it runs.
+
 ## License
 
 Copyright (C) 2026 Matt Owens

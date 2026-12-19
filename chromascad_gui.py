@@ -37,6 +37,7 @@ from chromascad_editor import (DIM, ERR, MAC, MOD, MOD_LABEL, OK, WARN, WINDOWS,
                                scroll_canvas_touchpad, scroll_canvas_wheel, unbind_all_wheel)
 
 SCRIPT_DIR = Path(__file__).resolve().parent
+ICON_PATH = SCRIPT_DIR / "icons" / "window.png"  # rebuild with icons/make_icons.sh
 CLI = SCRIPT_DIR / "chromascad.py"
 DEFAULT_ROOT = Path.home()  # first-run browse folder; File ▸ Browse Folder… changes it
 
@@ -442,6 +443,12 @@ class App:
 
     def build_ui(self) -> None:
         self.root.title("ChromaSCAD")
+        # On macOS this is the Dock icon (in place of Python's); on Windows, the window's.
+        try:
+            self.icon: tk.PhotoImage | None = tk.PhotoImage(file=str(ICON_PATH))
+            self.root.iconphoto(True, self.icon)
+        except tk.TclError:  # missing file, or a Tk too old for PNG
+            self.icon = None
         if not MAC and not WINDOWS and "clam" in ttk.Style().theme_names():
             ttk.Style().theme_use("clam")  # Tk's Linux default theme looks dated
             # clam fills the progress bar in nearly the trough's grey; make it visible.

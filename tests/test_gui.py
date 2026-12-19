@@ -105,6 +105,22 @@ class HelperTests(GuiCase):
         self.assertEqual(g.set_count_label(self.model(THREE_COLORS, name="b.scad", sets={"x": {}, "y": {}})), "2")
 
 
+class IconTests(GuiCase):
+    def test_window_gets_the_chromascad_icon(self):
+        with mock.patch.object(tk.Tk, "iconphoto") as iconphoto:
+            app = self.open(None)
+        iconphoto.assert_called_once()
+        default, image = iconphoto.call_args.args
+        self.assertTrue(default)  # the editor window gets it too
+        self.assertEqual((image.width(), image.height()), (512, 512))
+        self.assertIs(image, app.icon)  # kept, so Tk doesn't lose the picture
+
+    def test_a_missing_icon_file_is_no_problem(self):
+        with mock.patch.object(g, "ICON_PATH", self.tmp / "nope.png"):
+            app = self.open(None)
+        self.assertIsNone(app.icon)
+
+
 class ArgsTests(GuiCase):
     def setUp(self) -> None:
         super().setUp()
