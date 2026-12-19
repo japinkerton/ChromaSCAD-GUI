@@ -590,6 +590,32 @@ class PreviewPaneTests(GuiCase):
         self.assertEqual(self.pane.canvas.find_all(), ())
         self.assertEqual(self.pane.note_var.get(), g.PreviewPane.NOT_RENDERED)
 
+    def test_switching_sets_never_shows_the_old_picture(self):
+        self.pane.show(self.plans(("a", "b"), colors=(1,)))
+        self.settled()
+        self.assertIsNotNone(self.pane.picture)
+        self.pane.select("b")  # not drawn yet: nothing of a's may stay up under b's name
+        self.assertTrue(self.pane.picture is None, "a's picture is still up")  # no 1 MB repr
+        self.assertEqual(self.pane.canvas.find_all(), ())
+        self.assertEqual(self.pane.swatches, {})
+        self.assertNotEqual(self.pane.note_var.get(), g.PreviewPane.NOT_RENDERED)
+        self.settled()
+        self.assertIsNotNone(self.pane.picture)
+        self.assertNotEqual(self.pane.canvas.find_all(), ())
+        self.assertEqual(sorted(self.pane.swatches), [1, 2, 3])
+
+    def test_unrendered_to_rendered_drops_the_not_rendered_note(self):
+        self.pane.show(self.plans(("a",)))
+        self.settled()
+        self.pane.select("zzz")
+        self.settled()
+        self.assertEqual(self.pane.note_var.get(), g.PreviewPane.NOT_RENDERED)
+        self.pane.select("a")
+        self.assertNotEqual(self.pane.note_var.get(), g.PreviewPane.NOT_RENDERED)
+        self.settled()
+        self.assertIsNotNone(self.pane.picture)
+        self.assertNotEqual(self.pane.note_var.get(), g.PreviewPane.NOT_RENDERED)
+
     def test_select_before_any_render(self):
         self.pane.select("a")
         self.settled()

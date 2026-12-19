@@ -165,6 +165,7 @@ class PreviewPane(ttk.Frame):
     RESIZE_MS = 200
     NOTHING = "Nothing rendered yet."
     NOT_RENDERED = "This set hasn't been rendered yet."
+    LOADING = "Loading…"
 
     def __init__(self, master: tk.Misc, root: tk.Misc):
         super().__init__(master)
@@ -217,6 +218,11 @@ class PreviewPane(ttk.Frame):
 
     def select(self, name: str) -> None:
         """Show this set; if the last render didn't make it, say so."""
+        if name != self.current:  # until its own picture comes, show nothing of the last set's
+            self.canvas.delete("all")
+            self.picture = self.image = None
+            self.build_swatches(self.cache.get(name) or {})  # a set read before: its own colors
+            self.note_var.set(self.LOADING)
         self.current = name
         self.redraw()
 
@@ -258,6 +264,8 @@ class PreviewPane(ttk.Frame):
             if plan is not None:  # no room now; drop the old picture so it can't pass for this one
                 self.canvas.delete("all")
                 self.picture = self.image = None
+                if self.note_var.get() == self.LOADING:
+                    self.note_var.set("")  # nothing is coming until there's room
             return
         gen, hidden, cached, since = self.generation, set(self.hidden), self.cache.get(name), self.since
 
