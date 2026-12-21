@@ -337,6 +337,9 @@ class EditorWindow(tk.Toplevel):
             text = "Open a model in the main window."
         elif ed.error:
             text, colour = ed.error, ERR
+        elif ed.scad_error:
+            text, colour = (f"{ed.scad_error}. If it's in iCloud Drive it may still be downloading; "
+                            "ChromaSCAD keeps trying."), ERR
         elif not ed.params:
             text = "No Customizer parameters found in this model."
         elif not ed.sets:
@@ -489,8 +492,7 @@ class EditorWindow(tk.Toplevel):
 
     def params_changed(self) -> None:
         """The .scad changed: re-read its parameters, keeping the working sets."""
-        if self.editor:
-            self.editor.reload_params()
+        if self.editor and self.editor.reload_params():
             self.refresh()
 
     def show(self) -> None:
