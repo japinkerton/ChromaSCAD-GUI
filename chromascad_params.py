@@ -269,6 +269,7 @@ class SetEditor:
         self.params: list[Param] = []
         self.sets: dict[str, dict[str, str]] = {}
         self.error: str | None = None
+        self.scad_error: str | None = None  # why the .scad couldn't be read; retried until it can
         self._loaded: dict[str, dict[str, str]] = {}
         self._doc: dict = {}
         self._stamp: int | None = None
@@ -308,13 +309,19 @@ class SetEditor:
         self.sets = sets
         self._loaded = copy.deepcopy(sets)
 
-    def reload_params(self) -> None:
-        """Re-read only the .scad's parameters, keeping the working sets."""
+    def reload_params(self) -> bool:
+        """Re-read only the .scad's parameters, keeping the working sets. True if what the
+        window shows changed: the parameters, or whether the .scad could be read."""
+        before = (self.params, self.scad_error)
         self._scad_stamp = self.scad_stamp()
         try:
             self.params = scad_params(self.scad)
-        except OSError:
-            pass  # the .scad is gone or unreadable for now: keep what was read last
+            self.scad_error = None
+        except OSError as e:
+            # Gone or unreadable for now, e.g. an iCloud Drive file that hasn't downloaded
+            # yet: keep what was read last, say why, and try again on the next check.
+            self.scad_error = f"Couldn't read {self.scad.name}: {e.strerror or e}"
+        return (self.params, self.scad_error) != before
 
     def scad_stamp(self) -> int | None:
         try:
@@ -323,7 +330,7 @@ class SetEditor:
             return None
 
     def scad_changed(self) -> bool:
-        return self.scad_stamp() != self._scad_stamp
+        return self.scad_error is not None or self.scad_stamp() != self._scad_stamp
 
     def changed_on_disk(self) -> bool:
         return self.disk_stamp() != self._stamp

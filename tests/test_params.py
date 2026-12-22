@@ -292,6 +292,31 @@ class SetEditorTests(TempDirCase):
         self.assertIn("EXTRA", [p.name for p in ed.params])
         self.assertEqual(ed.values("a")["LABEL_LINE_1"], "edited")
 
+    def test_unreadable_scad_is_reported_and_retried(self):
+        # An iCloud Drive file that hasn't downloaded yet can fail to read.
+        not_yet = OSError(11, "Resource deadlock avoided")
+        self.scad = self.model(SWATCH_FIXTURE)
+        with mock.patch.object(cp, "scad_params", side_effect=not_yet):
+            ed = cp.SetEditor(self.scad)
+            self.assertEqual(ed.params, [])
+            self.assertIn("Couldn't read model.scad", ed.scad_error)
+            self.assertIn("deadlock", ed.scad_error)
+            self.assertTrue(ed.scad_changed())  # keeps trying while it can't be read
+            self.assertFalse(ed.reload_params())  # same failure: nothing new to show
+        self.assertTrue(ed.reload_params())
+        self.assertIsNone(ed.scad_error)
+        self.assertIn("LABEL_LINE_1", [p.name for p in ed.params])
+        self.assertFalse(ed.scad_changed())
+        self.assertFalse(ed.reload_params())
+
+    def test_unreadable_scad_keeps_last_params(self):
+        ed = self.make({"a": {}})
+        names = [p.name for p in ed.params]
+        with mock.patch.object(cp, "scad_params", side_effect=PermissionError(13, "Permission denied")):
+            self.assertTrue(ed.reload_params())
+        self.assertEqual([p.name for p in ed.params], names)
+        self.assertIn("Permission denied", ed.scad_error)
+
 
 if __name__ == "__main__":
     unittest.main()

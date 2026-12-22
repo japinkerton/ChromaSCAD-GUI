@@ -190,6 +190,19 @@ class EditorTests(EditorCase):
         self.assertIn("invalid JSON", self.win.hint_var.get())
         self.assertTrue(self.win.save_btn.instate(["disabled"]))
 
+    def test_unreadable_scad_shows_error_then_params(self):
+        self.scad = self.model(SWATCH_FIXTURE)
+        with mock.patch.object(ed.cp, "scad_params", side_effect=OSError(11, "Resource deadlock avoided")):
+            self.win.load(self.scad)
+            self.assertEqual(self.win.rows, {})
+            self.assertIn("Couldn't read model.scad", self.win.hint_var.get())
+            self.assertIn("iCloud", self.win.hint_var.get())
+            self.win.file_changed()
+            self.assertIn("Couldn't read", self.win.hint_var.get())
+        self.win.file_changed()  # the next check reads it
+        self.assertIn("LABEL_LINE_1", self.win.rows)
+        self.assertIn("Click New", self.win.hint_var.get())
+
     def test_everything_fits_the_smallest_window(self):
         long_error = "{" + "x" * 300  # a broken .json gives a long error message
         for setup in ({"Basic": dict(BASIC)}, long_error):
