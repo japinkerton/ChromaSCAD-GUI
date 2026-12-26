@@ -11,7 +11,7 @@ import time
 import unittest
 from unittest import mock
 
-from helpers import TempDirCase, cs, cube_stl
+from helpers import THREE_COLORS, TempDirCase, cs, cube_stl
 
 import chromascad_preview as pv
 
@@ -43,6 +43,23 @@ class LoadPartsTests(TempDirCase):
         self.assertIsNone(parts[2])
         self.assertEqual(len(parts[1][1]), 12)
         self.assertEqual(len(parts[1][0]), 8)
+
+    def test_falls_back_to_its_own_part_of_the_merged_3mf(self):
+        scad = self.model(THREE_COLORS, sets={"a": {}, "b & <c>": {}, "gone": {}})
+        json_path, sets = cs.load_param_sets(scad)
+        a, b, gone = cs.plan(scad, "openscad", json_path, sets, self.tmp, True, None)
+        small = cube_stl(self.tmp / "s.stl", (0, 0, 0), 1)
+        big = cube_stl(self.tmp / "b.stl", (0, 0, 0), 5)
+        cs.write_3mf_objects(a.merged, [(a.title, [(1, small), (3, small)]), (b.title, [(2, big)])],
+                             "model", spread=True)
+        parts = pv.load_parts(a)
+        self.assertEqual([c for c in parts if parts[c]], [1, 3])
+        self.assertEqual(max(v[0] for v in parts[1][0]), 1)
+        parts = pv.load_parts(b)
+        self.assertEqual([c for c in parts if parts[c]], [2])
+        self.assertEqual(max(v[0] for v in parts[2][0]), 5)
+        self.assertEqual(pv.load_parts(gone), {})  # left out of the merged file
+        self.assertEqual(pv.load_parts(a, a.merged.stat().st_mtime + 10), {})  # from an earlier render
 
     def test_files_older_than_the_render_are_ignored(self):
         plan = self.plan()

@@ -805,6 +805,16 @@ class AppPreviewTests(GuiCase):
         self.assertIsNotNone(self.picture_after_render())
         self.assertFalse(any(self.tmp.rglob("*.stl")))
 
+    @needs_openscad
+    def test_preview_with_only_the_merged_3mf(self):
+        self.open_shown(self.model(THREE_COLORS, sets={"a": {}, "b": {"SIZE": "20"}}))
+        self.app.threemf_var.set(False)
+        self.app.merge_var.set(True)
+        self.app.keep_stl_var.set(False)
+        self.assertIsNotNone(self.picture_after_render())
+        self.assertEqual([f for f in self.files() if f.endswith((".stl", ".3mf"))], ["model_all_sets.3mf"])
+        self.assertEqual(sorted(self.app.preview.swatches), [1, 2, 3])
+
     def test_compact_view_keeps_preview(self):
         self.open_shown(self.model(THREE_COLORS))
         self.app.set_compact(True)
@@ -827,6 +837,92 @@ def pv_pixel(pic, x, y):
 
 def sample(pic):
     return [(x, y) for y in range(0, pic.height, 3) for x in range(0, pic.width, 3)]
+
+
+class DeleteOutputsTests(GuiCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.scad = self.model(THREE_COLORS, sets={"a": {}, "b": {}})
+        for name in ("a/model_a_1.stl", "b/model_b_1.stl"):
+            cube_stl(self.tmp / name, (0, 0, 0), 1)
+        cube_stl(self.tmp / "extra.stl", (0, 0, 0), 1)
+        self.open(self.scad)
+
+    def dialog(self):
+        self.app.delete_outputs()
+        self.pump(0.1)
+        return self.app.clean_win
+
+    def meshes(self) -> list[str]:
+        return [f for f in self.files() if f.endswith(".stl")]
+
+    def menu_state(self) -> str:
+        return str(self.app.file_menu.entrycget("Delete Outputs…", "state"))
+
+    def test_lists_model_outputs_even_for_unticked_sets(self):
+        self.app.set_vars["b"].set(False)
+        d = self.dialog()
+        self.assertFalse(d.all_var.get())
+        text = d.list_text.get("1.0", "end")
+        self.assertIn("model_a_1.stl", text)
+        self.assertIn("model_b_1.stl", text)
+        self.assertNotIn("extra.stl", text)
+        self.assertIn("2 files", d.summary_var.get())
+
+    def test_ticking_the_box_updates_the_list_and_delete_removes_them(self):
+        d = self.dialog()
+        d.all_chk.invoke()
+        self.assertIn("extra.stl", d.list_text.get("1.0", "end"))
+        d.delete_btn.invoke()
+        self.assertEqual(self.meshes(), [])
+        self.assertIn("Deleted 3 files", self.app.status_label.cget("text"))
+        self.assertFalse(d.winfo_exists())
+
+    def test_cancel_deletes_nothing_and_the_box_is_not_remembered(self):
+        d = self.dialog()
+        d.all_chk.invoke()
+        d.cancel_btn.invoke()
+        self.assertEqual(len(self.meshes()), 3)
+        self.assertFalse(self.dialog().all_var.get())
+
+    def test_kept_imports_are_listed(self):
+        self.scad.write_text('import("extra.stl");', encoding="utf-8")
+        d = self.dialog()
+        d.all_chk.invoke()
+        self.assertIn("Keeping extra.stl", d.list_text.get("1.0", "end"))
+        d.delete_btn.invoke()
+        self.assertEqual(self.meshes(), ["extra.stl"])
+
+    def test_nothing_to_delete(self):
+        self.app.out_var.set(str(self.tmp / "empty"))
+        d = self.dialog()
+        self.assertEqual(str(d.delete_btn.cget("state")), "disabled")
+
+    def test_unavailable_during_a_render(self):
+        self.assertEqual(self.menu_state(), "normal")
+        with mock.patch.object(g.App, "running", True):
+            self.app.update_clean_menu()
+            self.assertEqual(self.menu_state(), "disabled")
+            self.app.delete_outputs()
+            self.assertIsNone(self.app.clean_win)
+
+    def test_render_started_while_open_blocks_delete(self):
+        d = self.dialog()
+        with mock.patch.object(g.App, "running", True):
+            d.delete_btn.invoke()
+        self.assertEqual(len(self.meshes()), 3)
+        self.assertIn("render is running", d.summary_var.get())
+
+    def test_preview_no_longer_shows_deleted_files(self):
+        self.app.preview.show(self.app.preview_plans())
+        self.dialog().delete_btn.invoke()
+        self.assertEqual(self.app.preview.plans, {})
+        self.assertEqual(self.app.preview.current, "a")
+
+    def test_unavailable_without_a_model(self):
+        self.app.model = None
+        self.app.update_clean_menu()
+        self.assertEqual(self.menu_state(), "disabled")
 
 
 class EditorIntegrationTests(GuiCase):

@@ -5,7 +5,8 @@
 
 A thin front end over chromascad.py. Renders run the CLI as a subprocess, so the
 files, messages, and exit codes are exactly what the command line produces. The
-CLI module is imported only to read parameter sets and color counts for display.
+CLI module is imported only to read parameter sets and color counts for display, and
+to find and delete a model's outputs.
 
     python3 chromascad_gui.py [model.scad]        (macOS)
     python chromascad_gui.py [model.scad]         (Windows)
@@ -33,6 +34,7 @@ except ImportError:
 
 import chromascad as cs
 import chromascad_preview as pv
+from chromascad_clean import CleanDialog
 from chromascad_editor import (DIM, ERR, MAC, MOD, MOD_LABEL, OK, WARN, WINDOWS, EditorWindow, bind_all_wheel,
                                scroll_canvas_touchpad, scroll_canvas_wheel, unbind_all_wheel)
 
@@ -401,6 +403,7 @@ class App:
         self.render_no = 0
         self.compact = False
         self.pending_mtimes: tuple | None = None  # a change seen, waiting for it to settle
+        self.clean_win: CleanDialog | None = None  # the Delete Outputs window, last opened
         self.editor_win: EditorWindow | None = None  # the Customize window, made when first opened
 
         opts = self.state.get("options", {})
@@ -731,13 +734,14 @@ class App:
 
     def build_menu(self) -> None:
         menubar = tk.Menu(self.root)
-        filem = tk.Menu(menubar, tearoff=False)
+        filem = self.file_menu = tk.Menu(menubar, tearoff=False)
         filem.add_command(label="Open…", accelerator=f"{MOD_LABEL}O", command=self.open_dialog)
         self.recent_menu = tk.Menu(filem, tearoff=False)
         filem.add_cascade(label="Open Recent", menu=self.recent_menu)
         filem.add_separator()
         filem.add_command(label="Browse Folder…", command=self.choose_root)
         filem.add_command(label="Show Outputs in Finder", command=self.reveal)
+        filem.add_command(label="Delete Outputs…", command=self.delete_outputs, state="disabled")
         filem.add_separator()
         filem.add_command(label="Customize Parameters…", accelerator=f"{MOD_LABEL}E", command=self.open_editor)
         menubar.add_cascade(label="File", menu=filem)
@@ -871,6 +875,7 @@ class App:
         self.render_btn.configure(state="normal")
         self.reveal_btn.configure(state="normal")
         self.customize_btn.configure(state="normal")
+        self.update_clean_menu()
         names = list(self.set_vars) if self.has_json else []
         if names and self.preview.current not in names:
             self.preview_set(names[0])
@@ -1127,6 +1132,7 @@ class App:
         except OSError as e:
             self.set_status(f"Couldn't start ChromaSCAD: {e}", ERR)
             return
+        self.update_clean_menu()
         self.cancelled = False
         self.started = time.monotonic()
         self.progress.configure(value=0, maximum=1)
@@ -1190,6 +1196,7 @@ class App:
     def finish(self) -> None:
         code = self.proc.returncode
         self.proc = None
+        self.update_clean_menu()
         secs = time.monotonic() - self.started
         self.render_btn.configure(text=self.render_label())
         self.progress.pack_forget()
@@ -1260,6 +1267,37 @@ class App:
                 subprocess.Popen(["open" if MAC else "xdg-open", str(target)])
         except OSError as e:
             self.set_status(f"Couldn't open {target}: {e}", WARN)
+
+    # ----------------------------------------------------- delete outputs --
+
+    def update_clean_menu(self) -> None:
+        self.file_menu.entryconfigure("Delete Outputs…",
+                                      state="normal" if self.model and not self.running else "disabled")
+
+    def delete_outputs(self) -> None:
+        """List the open model's outputs and offer to delete them."""
+        if not self.model or self.running:
+            return
+        if self.clean_win and self.clean_win.winfo_exists():
+            self.clean_win.destroy()  # its list may be out of date
+        self.clean_win = CleanDialog(self.root, self.model, self.out_root(), lambda: self.running,
+                                     self.outputs_deleted)
+        if self.root.winfo_viewable():
+            self.clean_win.transient(self.root)
+            self.clean_win.wait_visibility()
+            self.clean_win.grab_set()  # the model and options can't change under the list
+
+    def outputs_deleted(self, deleted: list[Path]) -> None:
+        if not deleted:
+            return
+        for path in deleted:
+            self.log(f"deleted {path}\n", "dim")
+        self.set_status(f"Deleted {len(deleted)} file{'' if len(deleted) == 1 else 's'}.", OK)
+        self.last_plans = []
+        current = self.preview.current
+        self.preview.clear()  # its picture was of files that are gone
+        if current:
+            self.preview_set(current)
 
     # ------------------------------------------------------------- views --
 
