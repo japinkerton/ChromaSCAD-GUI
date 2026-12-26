@@ -805,6 +805,16 @@ class AppPreviewTests(GuiCase):
         self.assertIsNotNone(self.picture_after_render())
         self.assertFalse(any(self.tmp.rglob("*.stl")))
 
+    @needs_openscad
+    def test_preview_with_only_the_merged_3mf(self):
+        self.open_shown(self.model(THREE_COLORS, sets={"a": {}, "b": {"SIZE": "20"}}))
+        self.app.threemf_var.set(False)
+        self.app.merge_var.set(True)
+        self.app.keep_stl_var.set(False)
+        self.assertIsNotNone(self.picture_after_render())
+        self.assertEqual([f for f in self.files() if f.endswith((".stl", ".3mf"))], ["model_all_sets.3mf"])
+        self.assertEqual(sorted(self.app.preview.swatches), [1, 2, 3])
+
     def test_compact_view_keeps_preview(self):
         self.open_shown(self.model(THREE_COLORS))
         self.app.set_compact(True)

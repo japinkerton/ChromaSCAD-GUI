@@ -38,15 +38,20 @@ LIGHT = tuple(c / math.sqrt(sum(x * x for x in _L)) for c in _L)
 # Loading
 # --------------------------------------------------------------------------- #
 
-def read_3mf_parts(path: Path) -> dict[int, cs.Mesh]:
-    """Color -> mesh, from the mesh objects named color_<N> in a ChromaSCAD 3MF."""
+def read_3mf_parts(path: Path, title: str | None = None) -> dict[int, cs.Mesh]:
+    """Color -> mesh, from the mesh objects named color_<N> in a ChromaSCAD 3MF.
+    With title, only the parts of the object with that name: one set of a merged 3MF."""
     with zipfile.ZipFile(path) as z:
         root = ElementTree.fromstring(z.read("3D/3dmodel.model"))
+    wanted = None
+    if title is not None:
+        wanted = {c.get("objectid") for obj in root.iterfind("m:resources/m:object", NS)
+                  if obj.get("name") == title for c in obj.iterfind("m:components/m:component", NS)}
     parts: dict[int, cs.Mesh] = {}
     for obj in root.iterfind("m:resources/m:object", NS):
         m = PART_NAME.match(obj.get("name", ""))
         mesh = obj.find("m:mesh", NS)
-        if not m or mesh is None:
+        if not m or mesh is None or (wanted is not None and obj.get("id") not in wanted):
             continue
         verts = [(float(v.get("x")), float(v.get("y")), float(v.get("z")))
                  for v in mesh.iterfind("m:vertices/m:vertex", NS)]
@@ -58,7 +63,8 @@ def read_3mf_parts(path: Path) -> dict[int, cs.Mesh]:
 
 def load_parts(plan: cs.SetPlan, since: float | None = None) -> dict[int, cs.Mesh | None]:
     """A mesh for every color 1..plan.colors (None where a color has no geometry),
-    read from the set's STLs, or from its 3MF when no STLs were kept. {} when
+    read from the set's STLs, or from its 3MF when no STLs were kept, or else from
+    its part of the merged 3MF. {} when
     nothing has been rendered. With since (a time.time() value), files older than
     that are left over from an earlier render and are ignored."""
     def fresh(path: Path) -> bool:
@@ -69,6 +75,10 @@ def load_parts(plan: cs.SetPlan, since: float | None = None) -> dict[int, cs.Mes
         found = {c: cs.read_stl(p) for c, p in stls.items() if fresh(p) and p.stat().st_size}
     elif fresh(plan.threemf):
         found = read_3mf_parts(plan.threemf)
+    elif plan.merged and fresh(plan.merged):
+        found = read_3mf_parts(plan.merged, plan.title)
+        if not found:  # the set was left out: it failed or had no geometry
+            return {}
     else:
         return {}
     return {c: found.get(c) for c in range(1, plan.colors + 1)}

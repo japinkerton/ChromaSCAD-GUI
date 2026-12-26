@@ -172,6 +172,8 @@ class SetPlan:
     out_dir: Path
     threemf: Path
     jobs: list[Job]
+    title: str  # what the set's object is called in a 3MF
+    merged: Path | None  # the 3MF holding every set, if --merge writes one; None without a JSON
 
 
 def safe_names(names: list[str]) -> dict[str, str]:
@@ -196,6 +198,7 @@ def plan(scad: Path, openscad: str, json_path: Path | None, sets: dict[str, dict
          out_root: Path, subfolders: bool, override: int | None) -> list[SetPlan]:
     scad_default = scad_default_color_count(scad)
     file_names = safe_names(list(sets))
+    merged = out_root / f"{scad.stem}_{MERGED_SUFFIX}.3mf" if json_path else None
     plans = []
     for name, params in sets.items():
         n = color_count(params, override, scad_default, name)
@@ -212,7 +215,8 @@ def plan(scad: Path, openscad: str, json_path: Path | None, sets: dict[str, dict
                 cmd += ["-p", str(json_path), "-P", name]
             cmd += ["-D", f"CC_COLOR={c}", str(scad)]
             jobs.append(Job(name, c, stl, cmd))
-        plans.append(SetPlan(name, n, out_dir, out_dir / f"{base}.3mf", jobs))
+        title = f"{scad.stem} {name}" if json_path else scad.stem
+        plans.append(SetPlan(name, n, out_dir, out_dir / f"{base}.3mf", jobs, title, merged))
     return plans
 
 
@@ -702,7 +706,7 @@ def main(argv: list[str] | None = None) -> int:
                                   "--no-3mf would produce nothing")
             print("note: --merge needs parameter sets (a model.json); no merged 3MF")
         else:
-            merged = out_root / f"{scad.stem}_{MERGED_SUFFIX}.3mf"
+            merged = plans[0].merged
             planned = {p.casefold() for sp in plans for p in (str(sp.threemf), *(str(j.stl) for j in sp.jobs))}
             if str(merged).casefold() in planned:
                 raise ChromaError(f"the merged 3MF would overwrite another output: {merged}\n"
@@ -771,12 +775,12 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.threemf:
         for sp, parts in complete:
-            write_3mf(sp.threemf, parts, scad.stem if not json_path else f"{scad.stem} {sp.name}")
+            write_3mf(sp.threemf, parts, sp.title)
             print(f"wrote {sp.threemf}")
             packaged += parts
     if merged:
         if complete:
-            write_3mf_objects(merged, [(f"{scad.stem} {sp.name}", parts) for sp, parts in complete],
+            write_3mf_objects(merged, [(sp.title, parts) for sp, parts in complete],
                               scad.stem, spread=True)
             print(f"wrote {merged}")
             packaged += [p for _, parts in complete for p in parts]
