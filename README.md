@@ -196,6 +196,9 @@ python chromascad_gui.py [model.scad]    # Windows
    OpenSCAD renders the model for you.
 5. **Click Show outputs** in the status bar to open the output folder.
 
+To clear out old renders, choose **File ▸ Delete Outputs…**. See
+[Deleting outputs](#deleting-outputs).
+
 **Preview** shows a still picture of what was just rendered, in the middle of the
 window, so you can check the output before opening it in a slicer. It draws the
 files the render wrote, one part per color, from a fixed view above and to the
@@ -295,6 +298,7 @@ On Windows, use `python` instead of `python3`.
 | Get just the STLs | `python3 chromascad.py model.scad --no-3mf` |
 | Also put every set in one 3MF | `python3 chromascad.py model.scad --merge` |
 | Get only the all-sets 3MF | `python3 chromascad.py model.scad --merge --no-3mf --no-stl` |
+| Delete a model's outputs | `python3 chromascad.py model.scad --clean` |
 
 **All options:**
 
@@ -313,12 +317,16 @@ On Windows, use `python` instead of `python3`.
 | `--flat` | Put every output in one folder. |
 | `--openscad PATH` | Use this OpenSCAD program. |
 | `--list` | Show the sets, colors, and files that would be produced, and render nothing. |
-| `--dry-run` | Print the OpenSCAD commands, and render nothing. |
+| `--dry-run` | Print the OpenSCAD commands, and render nothing. With `--clean` or `--clean-all`, list the files and delete nothing. |
+| `--clean` | Delete this model's outputs instead of rendering. Lists them and asks first. |
+| `--clean-all` | Delete every STL and 3MF in the output folder and this model's set folders. Lists them and asks first. |
+| `-y`, `--yes` | With `--clean` or `--clean-all`, don't ask first. |
 | `-v`, `--verbose` | Show OpenSCAD's full output for every render. |
 
 **Exit codes:** `0` means everything rendered, `1` means at least one render
 failed, and `2` means a problem with the command or the model's setup (for
-example, an unknown set name).
+example, an unknown set name). With `--clean` or `--clean-all`, `1` means you
+answered no or a file couldn't be deleted.
 
 ## Output files
 
@@ -363,6 +371,25 @@ on, though some slicers show the object's name for every part instead.
 
 Re-rendering an unchanged model gives a byte-for-byte identical 3MF, so version
 control only sees real changes.
+
+### Deleting outputs
+
+**File ▸ Delete Outputs…** in the window, or `--clean` on the command line, lists a
+model's outputs and deletes them once you confirm. They are deleted permanently, not
+moved to the Trash.
+
+- It covers every parameter set, ticked or not, with or without subfolders, and any
+  color number. It also finds the folders of sets you have since renamed or deleted.
+- To clear every STL and 3MF, whatever made it, tick **Also delete every other STL and
+  3MF in this folder**, or use `--clean-all`. This covers the output folder and the
+  model's set folders, but no other folders.
+- Meshes that a `.scad` file in those folders or the model's folder imports are kept.
+  ChromaSCAD looks for the filename in quotes, so it can't spot a name the model
+  calculates, like `str("logo", n, ".stl")`. **Check the list before you confirm.**
+- If `box.scad` and `box_lid.scad` share a folder, cleaning `box` keeps files that
+  might be `box_lid`'s, and says so.
+- Set folders are removed if nothing else is in them. `.scad` and `.json` files are
+  never touched.
 
 ## Configuration
 

@@ -25,6 +25,7 @@ import struct
 import subprocess
 import sys
 import time
+import unicodedata
 import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
@@ -414,6 +415,187 @@ def write_3mf_objects(path: Path, objects: list[tuple[str, list[Part]]], title: 
 
 
 # --------------------------------------------------------------------------- #
+# Deleting outputs
+# --------------------------------------------------------------------------- #
+
+MESH_SUFFIXES = (".stl", ".3mf")  # the kinds of file ChromaSCAD writes
+QUOTED_MESH = re.compile(r'"((?:[^"\\\n]|\\.)*\.(?:stl|3mf))"', re.I)
+
+
+@dataclass
+class Cleanup:
+    root: Path  # the output folder
+    delete: list[Path]
+    keep: list[tuple[Path, str]]  # meshes left alone, and why
+
+    @property
+    def size(self) -> int:
+        total = 0
+        for p in self.delete:
+            try:
+                total += p.stat().st_size
+            except OSError:
+                pass  # already gone
+        return total
+
+    def describe(self) -> str:
+        n = len(self.delete)
+        return f"{n} file{'' if n == 1 else 's'}, {file_size(self.size)}"
+
+
+def file_size(n: int) -> str:
+    if n < 1000:
+        return f"{n} bytes"
+    return f"{n / 1000:.0f} KB" if n < 999_500 else f"{n / 1e6:.1f} MB"
+
+
+def _path_key(path: Path) -> str:
+    """For comparing paths as macOS and Windows do, ignoring case and accent encoding."""
+    return unicodedata.normalize("NFC", os.path.normpath(path)).casefold()
+
+
+def _entries(folder: Path) -> list[Path]:
+    try:
+        return sorted(folder.iterdir())
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    except OSError as e:
+        raise ChromaError(f"can't read {folder}: {e}")
+
+
+def imported_meshes(folders: list[Path]) -> dict[str, str]:
+    """{path key: file that uses it} for every mesh named in quotes in these folders' .scad
+    files, or in the .json beside one (a customizer value can be a filename)."""
+    found: dict[str, str] = {}
+    for folder in folders:
+        for scad in _entries(folder):
+            if scad.suffix.lower() != ".scad" or not scad.is_file():
+                continue
+            for source in (scad, scad.with_suffix(".json")):
+                if not source.is_file():
+                    continue
+                try:
+                    text = source.read_text(encoding="utf-8-sig", errors="replace")
+                except OSError as e:
+                    raise ChromaError(f"can't check {source} for imported meshes: {e}")
+                for name in QUOTED_MESH.findall(text):
+                    name = re.sub(r"\\(.)", r"\1", name)
+                    found.setdefault(_path_key(folder / name), source.name)
+    return found
+
+
+def find_outputs(scad: Path, out_root: Path, everything: bool = False) -> Cleanup:
+    """This model's outputs in out_root: every set, in both folder layouts, with any color
+    number. With everything, all the STLs and 3MFs there and in the model's set folders.
+    Meshes that a .scad file imports are always kept."""
+    scad, root = scad.resolve(), out_root.resolve()
+    json_path, sets = load_param_sets(scad)
+    set_names = {n.casefold() for n in safe_names(list(sets)).values()} if json_path else set()
+
+    def is_output(path: Path, names: set[str]) -> bool:
+        """Is this <model>_<name>_<color>.stl or <model>_<name>.3mf, for one of these names?"""
+        if path.suffix not in MESH_SUFFIXES or not path.stem.startswith(f"{scad.stem}_"):
+            return False
+        rest = path.stem[len(scad.stem) + 1:]
+        if path.suffix == ".stl":
+            rest, _, color = rest.rpartition("_")
+            if not re.fullmatch(r"[1-9][0-9]*", color):
+                return False
+        return rest.casefold() in names
+
+    def is_root_output(path: Path) -> bool:
+        return (is_output(path, set_names)
+                or path.name in (f"{scad.stem}.3mf", f"{scad.stem}_{MERGED_SUFFIX}.3mf")
+                or bool(re.fullmatch(re.escape(scad.stem) + r"_[1-9][0-9]*\.stl", path.name)))
+
+    in_root = _entries(root)
+    # box_lid_1.stl beside box_lid.scad is that model's, even if box.scad has a set "lid".
+    others = [p.stem for folder in {scad.parent, root} for p in _entries(folder)
+              if p.suffix.lower() == ".scad" and p.stem.startswith(f"{scad.stem}_")]
+
+    delete: list[Path] = []
+    keep: list[tuple[Path, str]] = []
+    folders = [root]
+    for path in in_root:
+        if path.is_file():
+            if everything:
+                if path.suffix.lower() in MESH_SUFFIXES:
+                    delete.append(path)
+            elif is_root_output(path):
+                other = next((o for o in others if path.stem == o or path.name.startswith(f"{o}_")), None)
+                if other:
+                    keep.append((path, f"may belong to {other}.scad"))
+                else:
+                    delete.append(path)
+        elif path.is_dir() and not path.is_symlink():
+            # A set's folder has the set's name, so this also finds sets since renamed or deleted.
+            inside = [p for p in _entries(path) if p.is_file()]
+            ours = [p for p in inside if is_output(p, {path.name.casefold()})]
+            if everything and (ours or path.name.casefold() in set_names):
+                ours = [p for p in inside if p.suffix.lower() in MESH_SUFFIXES]
+            if ours:
+                delete += ours
+                folders.append(path)
+
+    imports = imported_meshes(list(dict.fromkeys([scad.parent, *folders])))
+    for path in delete:
+        if user := imports.get(_path_key(path)):
+            keep.append((path, f"used by {user}"))
+    kept = {p for p, _ in keep}
+    return Cleanup(root, [p for p in delete if p not in kept], keep)
+
+
+def delete_outputs(cleanup: Cleanup) -> tuple[list[Path], list[str]]:
+    """Delete the files, then any set folder that leaves empty. Returns (deleted, errors)."""
+    deleted: list[Path] = []
+    errors: list[str] = []
+    for path in cleanup.delete:
+        try:
+            path.unlink(missing_ok=True)
+            deleted.append(path)
+        except OSError as e:
+            errors.append(f"couldn't delete {path}: {e}")
+    for folder in {p.parent for p in deleted} - {cleanup.root}:
+        try:
+            if [p.name for p in folder.iterdir()] == [".DS_Store"]:  # Finder's view settings
+                (folder / ".DS_Store").unlink()
+            folder.rmdir()
+        except OSError:
+            pass  # something else is in there
+    return deleted, errors
+
+
+def clean(scad: Path, out_root: Path, everything: bool, yes: bool, dry_run: bool) -> int:
+    """--clean and --clean-all: list the files, ask, then delete them."""
+    c = find_outputs(scad, out_root, everything)
+    for path, why in c.keep:
+        print(f"keeping {path.relative_to(c.root)} ({why})")
+    if not c.delete:
+        print(f"No outputs to delete in {c.root}")
+        return 0
+    print(f"{'Every mesh' if everything else f'Outputs of {scad.name}'} in {c.root}:")
+    for path in c.delete:
+        print(f"  {path.relative_to(c.root)}")
+    print(c.describe())
+    if dry_run:
+        return 0
+    if not yes:
+        try:
+            answer = input("Permanently delete these files? [y/N] ")
+        except EOFError:
+            print()
+            answer = ""
+        if answer.strip().lower() not in ("y", "yes"):
+            print("Nothing deleted.")
+            return 1
+    deleted, errors = delete_outputs(c)
+    for e in errors:
+        print(e, file=sys.stderr)
+    print(f"Deleted {len(deleted)} file{'' if len(deleted) == 1 else 's'}.")
+    return 1 if errors else 0
+
+
+# --------------------------------------------------------------------------- #
 # CLI
 # --------------------------------------------------------------------------- #
 
@@ -457,13 +639,27 @@ def parse_args(argv: list[str], cfg: dict) -> argparse.Namespace:
     p.set_defaults(subfolders=bool(cfg.get("separate_subfolders", True)))
     p.add_argument("--openscad", metavar="PATH", help="OpenSCAD executable")
     p.add_argument("--list", action="store_true", help="show sets, colors, and planned outputs; render nothing")
-    p.add_argument("--dry-run", action="store_true", help="print OpenSCAD commands; render nothing")
+    p.add_argument("--dry-run", action="store_true",
+                   help="print OpenSCAD commands; render nothing (with --clean: list the files; delete nothing)")
+    cleaning = p.add_mutually_exclusive_group()
+    cleaning.add_argument("--clean", action="store_true",
+                          help="delete this model's outputs, for every parameter set, instead of rendering")
+    cleaning.add_argument("--clean-all", action="store_true",
+                          help="delete every STL and 3MF in the output folder and this model's set folders, "
+                               "except ones a .scad file imports")
+    p.add_argument("-y", "--yes", action="store_true", help="with --clean or --clean-all: don't ask first")
     p.add_argument("-v", "--verbose", action="store_true", help="show OpenSCAD output for every job")
     a = p.parse_args(argv)
     if a.jobs < 1:
         p.error("--jobs must be >= 1")
     if a.colors is not None and a.colors < 1:
         p.error("--colors must be >= 1")
+    if a.clean or a.clean_all:
+        if a.sets or a.list:
+            p.error("--clean and --clean-all cover every parameter set; they can't be used with --set or --list")
+        return a
+    if a.yes:
+        p.error("--yes only goes with --clean or --clean-all")
     if not a.keep_stl and not a.threemf and not a.merge:
         p.error("--no-stl with --no-3mf would produce nothing")
     return a
@@ -481,6 +677,9 @@ def main(argv: list[str] | None = None) -> int:
     if not scad.is_file():
         raise ChromaError(f"no such file: {args.scad}")
     out_root = (args.out.expanduser().resolve() if args.out else scad.parent)
+
+    if args.clean or args.clean_all:
+        return clean(scad, out_root, args.clean_all, args.yes, args.dry_run)
 
     json_path, sets = load_param_sets(scad)
     if args.sets:
